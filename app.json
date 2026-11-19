@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "CART3R AI",
+    "slug": "cart3r-ai",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.cart3r.ai"
+    },
+    "android": {
+      "package": "com.cart3r.ai",
+      "adaptiveIcon": {
+        "backgroundColor": "#09090D"
+      }
+    },
+    "plugins": [
+      [
+        "llama.rn",
+        {
+          "enableEntitlements": true,
+          "entitlementsProfile": "production",
+          "forceCxx20": true
+        }
+      ]
+    ],
+    "newArchEnabled": true
+  }
+}

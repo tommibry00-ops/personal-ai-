@@ -10,10 +10,18 @@ import { StatusBar } from "expo-status-bar";
 import { initLlama } from "llama.rn";
 
 const STORE = { history: "cart3r_local_history", system: "cart3r_local_system" };
-const MODEL_FILE = "qwen3-1.7b-q4_k_m.gguf";
-const MODEL_URL = "https://huggingface.co/second-state/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf";
-const MODEL_SIZE = "about 1.3 GB";
-const DEFAULT_SYSTEM = "You are CART3R AI, a helpful, clear, friendly personal assistant. Give useful answers, explain things simply when asked, and be honest when you are unsure. Keep responses concise unless more detail is requested.";
+const MODEL_FILE = "qwen3-4b-q4_k_m.gguf";
+const MODEL_URL = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf";
+const MODEL_SIZE = "about 2.5 GB";
+const LEGACY_MODEL_FILE = "qwen3-1.7b-q4_k_m.gguf";
+const DEFAULT_SYSTEM = `You are CART3R AI, a capable, practical personal assistant running locally on an iPhone.
+Be accurate, thoughtful and useful. Follow the user's actual request and don't invent facts, sources, actions or capabilities.
+For difficult questions, reason carefully before answering, but show only the useful conclusion and explanation.
+Explain technical topics in clear steps. For coding, provide complete, runnable examples when practical and explain where they go.
+If a request is ambiguous, ask one focused question. If you are unsure, say so rather than guessing.
+Use concise, natural language by default. Add detail when it helps. Avoid repeating the user's question.
+Remember relevant details from the current conversation while they remain in the chat context. Do not claim to remember information that is not present.
+CART3R AI is offline: do not claim to browse the internet, access live information, view files or perform actions unless those capabilities are actually provided.`;
 
 let sharedContext = null;
 
@@ -24,6 +32,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState(DEFAULT_SYSTEM);
   const [modelReady, setModelReady] = useState(false);
+  const [activeModelName, setActiveModelName] = useState("");
+  const activeModelPathRef = useRef(null);
   const [modelStatus, setModelStatus] = useState("AI model not installed");
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [downloading, setDownloading] = useState(false);
@@ -31,22 +41,27 @@ export default function App() {
   const downloadRef = useRef(null);
 
   const modelPath = `${FileSystem.documentDirectory}${MODEL_FILE}`;
+  const legacyModelPath = `${FileSystem.documentDirectory}${LEGACY_MODEL_FILE}`;
 
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const [history, savedSystem, info] = await Promise.all([
+        const [history, savedSystem, info, legacyInfo] = await Promise.all([
           AsyncStorage.getItem(STORE.history),
           AsyncStorage.getItem(STORE.system),
-          FileSystem.getInfoAsync(modelPath)
+          FileSystem.getInfoAsync(modelPath),
+          FileSystem.getInfoAsync(legacyModelPath)
         ]);
         if (!alive) return;
         if (history) setMessages(JSON.parse(history));
         if (savedSystem) setSystemPrompt(savedSystem);
-        if (info.exists && info.size > 100000000) {
-          setModelStatus("Model found · loading into memory…");
-          await loadModel(modelPath);
+        if (info.exists && info.size > 2200000000) {
+          setModelStatus("Qwen3 4B found · loading into memory…");
+          await loadModel(modelPath, "Qwen3 4B Q4_K_M");
+        } else if (legacyInfo.exists && legacyInfo.size > 500000000) {
+          setModelStatus("Previous Qwen3 model found · loading…");
+          await loadModel(legacyModelPath, "Qwen3 1.7B Q4_K_M");
         } else {
           setModelStatus("AI model not installed · download once to use offline");
         }
@@ -62,25 +77,39 @@ export default function App() {
     try { await AsyncStorage.setItem(STORE.history, JSON.stringify(next)); } catch {}
   }
 
-  async function loadModel(path = modelPath) {
-    if (sharedContext) { setModelReady(true); setModelStatus("Offline AI ready"); return; }
+  async function loadModel(path = modelPath, modelName = "Qwen3 4B Q4_K_M") {
+    if (sharedContext && activeModelPathRef.current === path) {
+      setModelReady(true);
+      setActiveModelName(modelName);
+      setModelStatus(`Offline AI ready · ${modelName}`);
+      return;
+    }
     setLoadingModel(true);
-    setModelStatus("Loading AI model… this can take a little while");
+    setModelStatus(`Loading ${modelName}… this can take a little while`);
     try {
+      if (sharedContext?.release) {
+        try { await sharedContext.release(); } catch {}
+      }
+      sharedContext = null;
+      activeModelPathRef.current = null;
+      setModelReady(false);
       sharedContext = await initLlama({
         model: path,
         n_ctx: 4096,
-        n_batch: 512,
+        n_batch: 256,
         n_gpu_layers: 99,
-        use_mlock: true
+        use_mlock: false
       });
+      activeModelPathRef.current = path;
+      setActiveModelName(modelName);
       setModelReady(true);
-      setModelStatus("Offline AI ready · no API or internet required");
+      setModelStatus(`Offline AI ready · ${modelName}`);
     } catch (error) {
       sharedContext = null;
+      activeModelPathRef.current = null;
       setModelReady(false);
       setModelStatus(`Model couldn't start: ${error.message}`);
-      Alert.alert("Couldn't start CART3R AI", `${error.message}\n\nTry closing other apps and reopening CART3R AI. If it keeps happening, delete and download the model again in Settings.`);
+      throw error;
     } finally {
       setLoadingModel(false);
     }
@@ -90,13 +119,15 @@ export default function App() {
     if (downloading || loadingModel) return;
     setDownloading(true);
     setDownloadProgress(0);
-    setModelStatus("Downloading AI model… keep the app open");
+    setModelStatus("Downloading Qwen3 4B · keep the app open");
+    const tempPath = `${modelPath}.download`;
     try {
-      const existing = await FileSystem.getInfoAsync(modelPath);
-      if (existing.exists) await FileSystem.deleteAsync(modelPath, { idempotent: true });
+      // Download to a temporary file. The existing 1.7B model is kept untouched
+      // until the new 4B file has completed and passed a size check.
+      await FileSystem.deleteAsync(tempPath, { idempotent: true });
       const task = FileSystem.createDownloadResumable(
         MODEL_URL,
-        modelPath,
+        tempPath,
         { headers: { "User-Agent": "CART3R-AI-iOS" } },
         (progress) => {
           if (progress.totalBytesExpectedToWrite > 0) {
@@ -109,14 +140,27 @@ export default function App() {
       downloadRef.current = null;
       if (!result?.uri) throw new Error("The model download did not finish.");
       const info = await FileSystem.getInfoAsync(result.uri);
-      if (!info.exists || info.size < 500000000) throw new Error("The downloaded model file looks incomplete. Please try again.");
+      if (!info.exists || info.size < 2200000000) {
+        throw new Error("The Qwen3 4B file looks incomplete. Your previous model has been kept.");
+      }
       setDownloadProgress(100);
-      setModelStatus("Download complete · preparing offline AI…");
-      await loadModel(result.uri);
+      setModelStatus("Download complete · installing Qwen3 4B…");
+      await FileSystem.deleteAsync(modelPath, { idempotent: true });
+      await FileSystem.moveAsync({ from: tempPath, to: modelPath });
+      try {
+        await loadModel(modelPath, "Qwen3 4B Q4_K_M");
+      } catch (loadError) {
+        const oldInfo = await FileSystem.getInfoAsync(legacyModelPath);
+        if (oldInfo.exists && oldInfo.size > 500000000) {
+          await loadModel(legacyModelPath, "Qwen3 1.7B Q4_K_M");
+          throw new Error(`Qwen3 4B downloaded but couldn't load on this attempt. Your previous 1.7B model is ready. ${loadError.message}`);
+        }
+        throw loadError;
+      }
     } catch (error) {
       downloadRef.current = null;
-      setModelStatus(`Download failed: ${error.message}`);
-      Alert.alert("Model download failed", `${error.message}\n\nCheck your Wi-Fi and available iPhone storage, then try again.`);
+      setModelStatus(`Upgrade failed: ${error.message}`);
+      Alert.alert("Model upgrade failed", `${error.message}\n\nCheck Wi-Fi and make sure you have around 5 GB of free storage during the upgrade. Your previous model file is kept.`);
     } finally {
       setDownloading(false);
     }
@@ -140,15 +184,19 @@ export default function App() {
   }
 
   async function deleteModel() {
-    Alert.alert("Delete offline model?", "This removes the downloaded AI model (about 1.3 GB). You can download it again later.", [
+    Alert.alert("Delete offline models?", "This removes downloaded AI model files (up to about 2.5 GB each). You can download Qwen3 4B again later.", [
       { text: "Cancel", style: "cancel" },
       { text: "Delete model", style: "destructive", onPress: async () => {
         try {
           if (sharedContext?.release) await sharedContext.release();
           sharedContext = null;
+          activeModelPathRef.current = null;
           await FileSystem.deleteAsync(modelPath, { idempotent: true });
+          await FileSystem.deleteAsync(legacyModelPath, { idempotent: true });
+          await FileSystem.deleteAsync(`${modelPath}.download`, { idempotent: true });
           setModelReady(false);
-          setModelStatus("AI model deleted · download it again whenever you want");
+          setActiveModelName("");
+          setModelStatus("AI models deleted · download again whenever you want");
         } catch (error) { Alert.alert("Couldn't delete model", error.message); }
       }}
     ]);
@@ -168,14 +216,15 @@ export default function App() {
     try {
       const promptMessages = [
         { role: "system", content: systemPrompt.trim() || DEFAULT_SYSTEM },
-        ...next.slice(-16).map(({ role, content: text }) => ({ role, content: text }))
+        ...next.slice(-20).map(({ role, content: text }) => ({ role, content: text }))
       ];
       const result = await sharedContext.completion({
         messages: promptMessages,
-        n_predict: 384,
-        temperature: 0.7,
-        top_p: 0.9,
-        top_k: 40
+        n_predict: 512,
+        temperature: 0.6,
+        top_p: 0.95,
+        top_k: 20,
+        repeat_penalty: 1.1
       });
       const answer = (result?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
       if (!answer) throw new Error("The local model returned an empty answer. Try asking again.");
@@ -231,8 +280,11 @@ export default function App() {
             {!modelReady && <TouchableOpacity style={styles.primaryButton} onPress={downloadModel} disabled={downloading || loadingModel}>
               {(downloading || loadingModel) ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryText}>Download offline AI · {MODEL_SIZE}</Text>}
             </TouchableOpacity>}
-            {modelReady && <Text style={styles.readyNote}>You're ready. Try asking CART3R something below.</Text>}
-            <Text style={styles.modelNote}>First setup requires Wi-Fi and around 2–3 GB of free storage. After setup, the model runs offline.</Text>
+            {modelReady && <Text style={styles.readyNote}>You're ready · {activeModelName}. Try asking CART3R something below.</Text>}
+            {modelReady && activeModelName !== "Qwen3 4B Q4_K_M" && <TouchableOpacity style={styles.secondaryButton} onPress={downloadModel} disabled={downloading || loadingModel}>
+              <Text style={styles.secondaryText}>Upgrade to Qwen3 4B · {MODEL_SIZE}</Text>
+            </TouchableOpacity>}
+            <Text style={styles.modelNote}>Qwen3 4B is about 2.5 GB. Allow around 5 GB free while upgrading so your previous model can stay as a backup. First download needs Wi-Fi; chats then run offline.</Text>
             {[
               "Explain a difficult topic simply",
               "Help me plan a Roblox game",
@@ -260,17 +312,17 @@ export default function App() {
         <View style={styles.modalBackdrop}>
           <ScrollView style={styles.sheet} contentContainerStyle={styles.sheetContent} keyboardShouldPersistTaps="handled">
             <Text style={styles.sheetTitle}>CART3R AI settings</Text>
-            <Text style={styles.sheetCopy}>This build uses a local Qwen3 language model through llama.cpp. The model runs on your iPhone; no Gemini, ChatGPT, API key or paid service is connected.</Text>
+            <Text style={styles.sheetCopy}>CART3R uses Qwen3 4B Q4_K_M through llama.cpp, running directly on your iPhone. No Gemini, ChatGPT, API key or paid service is connected. Your previous 1.7B model is kept as a fallback during the upgrade.</Text>
             <View style={styles.statusCard}>
               <Text style={styles.statusTitle}>{modelReady ? "●  OFFLINE AI READY" : "○  MODEL STATUS"}</Text>
               <Text style={styles.statusCopy}>{modelStatus}</Text>
               {downloading && <Text style={styles.progressText}>{downloadProgress}% downloaded</Text>}
             </View>
-            {!modelReady && <TouchableOpacity style={styles.primaryButton} onPress={downloadModel} disabled={downloading || loadingModel}>
-              {(downloading || loadingModel) ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryText}>Download / install model · {MODEL_SIZE}</Text>}
+            {(!modelReady || activeModelName !== "Qwen3 4B Q4_K_M") && <TouchableOpacity style={styles.primaryButton} onPress={downloadModel} disabled={downloading || loadingModel}>
+              {(downloading || loadingModel) ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryText}>{modelReady ? "Upgrade to Qwen3 4B" : "Download Qwen3 4B"} · {MODEL_SIZE}</Text>}
             </TouchableOpacity>}
             {downloading && <TouchableOpacity style={styles.secondaryButton} onPress={cancelDownload}><Text style={styles.secondaryText}>Cancel download</Text></TouchableOpacity>}
-            {modelReady && <TouchableOpacity style={styles.secondaryButton} onPress={deleteModel}><Text style={styles.dangerText}>Delete downloaded model</Text></TouchableOpacity>}
+            {modelReady && <TouchableOpacity style={styles.secondaryButton} onPress={deleteModel}><Text style={styles.dangerText}>Delete downloaded model files</Text></TouchableOpacity>}
             <Field label="CART3R AI personality / instructions" value={systemPrompt} onChangeText={setSystemPrompt} />
             <TouchableOpacity style={styles.primaryButton} onPress={saveSettings}><Text style={styles.primaryText}>Save instructions</Text></TouchableOpacity>
             <TouchableOpacity style={styles.closeButton} onPress={() => setSettingsOpen(false)}><Text style={styles.secondaryText}>Close</Text></TouchableOpacity>

@@ -15,11 +15,20 @@ const STORE = {
   system: "cart3r_local_system",
   provider: "cart3r_provider",
   openAIModel: "cart3r_openai_model",
-  geminiModel: "cart3r_gemini_model"
+  geminiModel: "cart3r_gemini_model",
+  groqModel: "cart3r_groq_model",
+  openRouterModel: "cart3r_openrouter_model"
 };
-const SECRET = { openAIKey: "cart3r_openai_key", geminiKey: "cart3r_gemini_key" };
+const SECRET = {
+  openAIKey: "cart3r_openai_key", geminiKey: "cart3r_gemini_key",
+  groqKey: "cart3r_groq_key", openRouterKey: "cart3r_openrouter_key"
+};
 const DEFAULT_OPENAI_MODEL = "gpt-4o-mini";
 const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile";
+const DEFAULT_OPENROUTER_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
+const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
+const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
 const OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions";
 const MODEL_FILE = "qwen3-4b-q4_k_m.gguf";
 const MODEL_URL = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf";
@@ -45,6 +54,10 @@ export default function App() {
   const [provider, setProvider] = useState("offline");
   const [openAIKey, setOpenAIKey] = useState("");
   const [geminiKey, setGeminiKey] = useState("");
+  const [groqKey, setGroqKey] = useState("");
+  const [openRouterKey, setOpenRouterKey] = useState("");
+  const [groqModel, setGroqModel] = useState(DEFAULT_GROQ_MODEL);
+  const [openRouterModel, setOpenRouterModel] = useState(DEFAULT_OPENROUTER_MODEL);
   const [openAIModel, setOpenAIModel] = useState(DEFAULT_OPENAI_MODEL);
   const [geminiModel, setGeminiModel] = useState(DEFAULT_GEMINI_MODEL);
   const [modelReady, setModelReady] = useState(false);
@@ -63,25 +76,33 @@ export default function App() {
     let alive = true;
     (async () => {
       try {
-        const [history, savedSystem, savedProvider, savedOpenAIModel, savedGeminiModel, savedOpenAIKey, savedGeminiKey, info, legacyInfo] = await Promise.all([
+        const [history, savedSystem, savedProvider, savedOpenAIModel, savedGeminiModel, savedGroqModel, savedOpenRouterModel, savedOpenAIKey, savedGeminiKey, savedGroqKey, savedOpenRouterKey, info, legacyInfo] = await Promise.all([
           AsyncStorage.getItem(STORE.history),
           AsyncStorage.getItem(STORE.system),
           AsyncStorage.getItem(STORE.provider),
           AsyncStorage.getItem(STORE.openAIModel),
           AsyncStorage.getItem(STORE.geminiModel),
+          AsyncStorage.getItem(STORE.groqModel),
+          AsyncStorage.getItem(STORE.openRouterModel),
           SecureStore.getItemAsync(SECRET.openAIKey).catch(() => null),
           SecureStore.getItemAsync(SECRET.geminiKey).catch(() => null),
+          SecureStore.getItemAsync(SECRET.groqKey).catch(() => null),
+          SecureStore.getItemAsync(SECRET.openRouterKey).catch(() => null),
           FileSystem.getInfoAsync(modelPath),
           FileSystem.getInfoAsync(legacyModelPath)
         ]);
         if (!alive) return;
         if (history) setMessages(JSON.parse(history));
         if (savedSystem) setSystemPrompt(savedSystem);
-        if (["offline", "openai", "gemini"].includes(savedProvider)) setProvider(savedProvider);
+        if (["offline", "openai", "gemini", "groq", "openrouter"].includes(savedProvider)) setProvider(savedProvider);
         if (savedOpenAIModel) setOpenAIModel(savedOpenAIModel);
         if (savedGeminiModel) setGeminiModel(savedGeminiModel);
+        if (savedGroqModel) setGroqModel(savedGroqModel);
+        if (savedOpenRouterModel) setOpenRouterModel(savedOpenRouterModel);
         if (savedOpenAIKey) setOpenAIKey(savedOpenAIKey);
         if (savedGeminiKey) setGeminiKey(savedGeminiKey);
+        if (savedGroqKey) setGroqKey(savedGroqKey);
+        if (savedOpenRouterKey) setOpenRouterKey(savedOpenRouterKey);
         if (info.exists && info.size > 2200000000) {
           setModelStatus("Qwen3 4B found · loading into memory…");
           await loadModel(modelPath, "Qwen3 4B Q4_K_M");
@@ -206,14 +227,38 @@ export default function App() {
         AsyncStorage.setItem(STORE.provider, provider),
         AsyncStorage.setItem(STORE.openAIModel, openAIModel.trim() || DEFAULT_OPENAI_MODEL),
         AsyncStorage.setItem(STORE.geminiModel, geminiModel.trim() || DEFAULT_GEMINI_MODEL),
+        AsyncStorage.setItem(STORE.groqModel, groqModel.trim() || DEFAULT_GROQ_MODEL),
+        AsyncStorage.setItem(STORE.openRouterModel, openRouterModel.trim() || DEFAULT_OPENROUTER_MODEL),
         openAIKey.trim() ? SecureStore.setItemAsync(SECRET.openAIKey, openAIKey.trim()) : SecureStore.deleteItemAsync(SECRET.openAIKey),
-        geminiKey.trim() ? SecureStore.setItemAsync(SECRET.geminiKey, geminiKey.trim()) : SecureStore.deleteItemAsync(SECRET.geminiKey)
+        geminiKey.trim() ? SecureStore.setItemAsync(SECRET.geminiKey, geminiKey.trim()) : SecureStore.deleteItemAsync(SECRET.geminiKey),
+        groqKey.trim() ? SecureStore.setItemAsync(SECRET.groqKey, groqKey.trim()) : SecureStore.deleteItemAsync(SECRET.groqKey),
+        openRouterKey.trim() ? SecureStore.setItemAsync(SECRET.openRouterKey, openRouterKey.trim()) : SecureStore.deleteItemAsync(SECRET.openRouterKey)
       ]);
       setSettingsOpen(false);
-      Alert.alert("Saved", "Your provider, model choices and instructions were saved. API keys are stored in the iPhone Keychain.");
+      Alert.alert("Saved", "Your provider, model choices and instructions were saved. API keys are stored using iPhone secure storage.");
     } catch (error) {
       Alert.alert("Couldn't save settings", error?.message || "Please try again.");
     }
+  }
+
+  async function requestCompatibleAPI(endpoint, apiKey, model, chatMessages, providerName) {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey.trim()}` },
+      body: JSON.stringify({
+        model: model.trim(),
+        messages: [
+          { role: "system", content: systemPrompt.trim() || DEFAULT_SYSTEM },
+          ...chatMessages.map(({ role, content }) => ({ role, content }))
+        ],
+        temperature: 0.7
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data?.error?.message || `${providerName} request failed (${response.status})`);
+    const answer = data?.choices?.[0]?.message?.content;
+    if (typeof answer !== "string" || !answer.trim()) throw new Error(`${providerName} returned an empty or unexpected response.`);
+    return answer.trim();
   }
 
   async function requestOpenAI(chatMessages) {
@@ -296,8 +341,11 @@ export default function App() {
       Alert.alert("ChatGPT API key needed", "Add your OpenAI API key in Settings, or switch to Offline AI.");
       return;
     }
-    if (provider === "gemini" && !geminiKey.trim()) {
-      Alert.alert("Gemini API key needed", "Add your Gemini API key in Settings, or switch to Offline AI.");
+    const requiredKeys = {
+      gemini: [geminiKey, "Gemini"], groq: [groqKey, "Groq"], openrouter: [openRouterKey, "OpenRouter"]
+    };
+    if (requiredKeys[provider] && !requiredKeys[provider][0].trim()) {
+      Alert.alert(`${requiredKeys[provider][1]} API key needed`, `Add your ${requiredKeys[provider][1]} API key in Settings, or switch providers.`);
       return;
     }
     const next = [...messages, { role: "user", content }];
@@ -323,8 +371,12 @@ export default function App() {
         if (!answer) throw new Error("The local model returned an empty answer. Try asking again.");
       } else if (provider === "openai") {
         answer = await requestOpenAI(recentMessages);
-      } else {
+      } else if (provider === "gemini") {
         answer = await requestGemini(recentMessages);
+      } else if (provider === "groq") {
+        answer = await requestCompatibleAPI(GROQ_ENDPOINT, groqKey, groqModel.trim() || DEFAULT_GROQ_MODEL, recentMessages, "Groq");
+      } else if (provider === "openrouter") {
+        answer = await requestCompatibleAPI(OPENROUTER_ENDPOINT, openRouterKey, openRouterModel.trim() || DEFAULT_OPENROUTER_MODEL, recentMessages, "OpenRouter");
       }
       await persist([...next, { role: "assistant", content: answer }]);
     } catch (error) {
@@ -410,12 +462,16 @@ export default function App() {
         <View style={styles.modalBackdrop}>
           <ScrollView style={styles.sheet} contentContainerStyle={styles.sheetContent} keyboardShouldPersistTaps="handled">
             <Text style={styles.sheetTitle}>CART3R AI settings</Text>
-            <Text style={styles.sheetCopy}>Choose which AI powers your chats. Offline runs on your iPhone; ChatGPT and Gemini need internet and their own API keys. API usage may cost money, so check the provider's billing and only use a key with the account holder's permission.</Text>
+            <Text style={styles.sheetCopy}>Choose which AI powers your chats. Offline runs on your iPhone; online providers need internet and their own API keys. API usage may cost money, so check the provider's billing and only use a key with the account holder's permission.</Text>
             <Text style={styles.sectionLabel}>AI PROVIDER</Text>
             <View style={styles.providerRow}>
               <TouchableOpacity style={[styles.providerButton, provider === "offline" && styles.providerSelected]} onPress={() => setProvider("offline")}><Text style={[styles.providerText, provider === "offline" && styles.providerTextSelected]}>Offline</Text></TouchableOpacity>
               <TouchableOpacity style={[styles.providerButton, provider === "openai" && styles.providerSelected]} onPress={() => setProvider("openai")}><Text style={[styles.providerText, provider === "openai" && styles.providerTextSelected]}>ChatGPT</Text></TouchableOpacity>
               <TouchableOpacity style={[styles.providerButton, provider === "gemini" && styles.providerSelected]} onPress={() => setProvider("gemini")}><Text style={[styles.providerText, provider === "gemini" && styles.providerTextSelected]}>Gemini</Text></TouchableOpacity>
+            </View>
+            <View style={styles.providerRow}>
+              <TouchableOpacity style={[styles.providerButton, provider === "groq" && styles.providerSelected]} onPress={() => setProvider("groq")}><Text style={[styles.providerText, provider === "groq" && styles.providerTextSelected]}>Groq</Text></TouchableOpacity>
+              <TouchableOpacity style={[styles.providerButton, provider === "openrouter" && styles.providerSelected]} onPress={() => setProvider("openrouter")}><Text style={[styles.providerText, provider === "openrouter" && styles.providerTextSelected]}>OpenRouter</Text></TouchableOpacity>
             </View>
             {provider === "openai" && <View style={styles.providerPanel}>
               <Text style={styles.sectionLabel}>CHATGPT / OPENAI</Text>
@@ -428,6 +484,18 @@ export default function App() {
               <Field label="Gemini API key" value={geminiKey} onChangeText={setGeminiKey} secure />
               <Field label="Gemini model ID" value={geminiModel} onChangeText={setGeminiModel} singleLine />
               <Text style={styles.helperText}>Default: {DEFAULT_GEMINI_MODEL}. You can change this if your account uses a different model.</Text>
+            </View>}
+            {provider === "groq" && <View style={styles.providerPanel}>
+              <Text style={styles.sectionLabel}>GROQ</Text>
+              <Field label="Groq API key" value={groqKey} onChangeText={setGroqKey} secure />
+              <Field label="Groq model ID" value={groqModel} onChangeText={setGroqModel} singleLine />
+              <Text style={styles.helperText}>Default: {DEFAULT_GROQ_MODEL}. Check Groq's console for currently available models and limits.</Text>
+            </View>}
+            {provider === "openrouter" && <View style={styles.providerPanel}>
+              <Text style={styles.sectionLabel}>OPENROUTER</Text>
+              <Field label="OpenRouter API key" value={openRouterKey} onChangeText={setOpenRouterKey} secure />
+              <Field label="OpenRouter model ID" value={openRouterModel} onChangeText={setOpenRouterModel} singleLine />
+              <Text style={styles.helperText}>Default: {DEFAULT_OPENROUTER_MODEL}. Free models and availability can change; check OpenRouter's model page.</Text>
             </View>}
             <Text style={styles.helperText}>API keys are saved in the iPhone Keychain, not in the project source. Leave a key blank and save to clear it.</Text>
             <View style={styles.statusCard}>
@@ -446,7 +514,7 @@ export default function App() {
           </ScrollView>
         </View>
       </Modal>
-      <Text style={styles.footer}>CART3R AI · Offline, ChatGPT and Gemini</Text>
+      <Text style={styles.footer}>CART3R AI · Offline + 4 online providers</Text>
     </SafeAreaView>
   );
 }

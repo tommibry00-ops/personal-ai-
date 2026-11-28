@@ -1,6 +1,6 @@
-# CART3R AI — Offline + ChatGPT + Gemini iPhone build
+# CART3R AI — Offline + ChatGPT + Gemini + Groq + OpenRouter iPhone build
 
-This version keeps the existing on-device Qwen3 models and adds optional ChatGPT/OpenAI and Google Gemini API connections.
+This version keeps the existing on-device Qwen3 models and adds optional ChatGPT/OpenAI, Google Gemini, Groq and OpenRouter API connections.
 
 ## Included
 
@@ -8,6 +8,8 @@ This version keeps the existing on-device Qwen3 models and adds optional ChatGPT
 - **Offline mode:** continues to use the existing `llama.rn` engine and downloaded Qwen3 model files
 - **ChatGPT mode:** calls the OpenAI Chat Completions API using a model ID and API key you provide
 - **Gemini mode:** calls Google's Gemini `generateContent` API using a model ID and API key you provide
+- **Groq mode:** calls Groq's OpenAI-compatible chat completions API
+- **OpenRouter mode:** calls OpenRouter's OpenAI-compatible chat completions API, including free models when available
 - Provider selection in Settings; the selected provider is saved on the device
 - API keys stored using `expo-secure-store` (iOS Keychain), not in source files or AsyncStorage
 - Existing local chat history and assistant instructions retained
@@ -16,13 +18,15 @@ This version keeps the existing on-device Qwen3 models and adds optional ChatGPT
 
 ## Important about online API modes
 
-ChatGPT and Gemini API calls require an internet connection and a separate API key from the relevant provider. API use may incur charges and is separate from a ChatGPT/Gemini consumer subscription. Check current provider pricing and model availability before using a key. Only use an API key with the account holder's permission. Never share your key or commit it to GitHub.
+ChatGPT, Gemini, Groq and OpenRouter API calls require an internet connection and a separate API key from the relevant provider. API use may incur charges and is separate from a ChatGPT/Gemini consumer subscription. Check current provider pricing and model availability before using a key. Only use an API key with the account holder's permission. Never share your key or commit it to GitHub.
 
 Default model IDs are editable in the app settings:
 - OpenAI: `gpt-4o-mini`
 - Gemini: `gemini-2.5-flash`
+- Groq: `llama-3.3-70b-versatile`
+- OpenRouter: `meta-llama/llama-3.3-70b-instruct:free`
 
-If a provider retires or changes a model ID, enter a currently supported model ID in Settings. The app uses the official OpenAI Chat Completions endpoint and Google's Gemini `generateContent` endpoint.
+If a provider retires or changes a model ID, enter a currently supported model ID in Settings. The app uses the official OpenAI Chat Completions endpoint, Google's Gemini `generateContent` endpoint, and the OpenAI-compatible endpoints published by Groq and OpenRouter.
 
 ## Offline mode and existing data
 
@@ -39,13 +43,13 @@ The app keeps the same iOS bundle identifier (`com.cart3r.ai`) so install the ne
 5. Open **Actions** → **Build unsigned iOS IPA** → **Run workflow**.
 6. Download the `CART3R-AI-unsigned-ipa` artifact from the completed run and extract it.
 7. Use Sideloadly to install `CART3R_AI.ipa` over the existing app.
-8. Open CART3R AI → Settings → choose Offline, ChatGPT or Gemini → enter the relevant key/model → Save settings.
+8. Open CART3R AI → Settings → choose Offline, ChatGPT, Gemini, Groq or OpenRouter → enter the relevant key/model → Save settings.
 
 You do not need to run `npm build` locally. GitHub Actions installs dependencies and compiles the iOS app on its hosted macOS runner.
 
 ## Notes
 
-- ChatGPT and Gemini API modes are online services; offline mode remains local.
+- All four API modes are online services; offline mode remains local.
 - Chat history is shared between provider modes in this version. Switching providers does not clear it.
 - The API key fields are stored in iOS Keychain via `expo-secure-store`. This is safer than storing keys in plain AsyncStorage, but it does not make an app-distributed personal API key suitable for public release. For a public app, use a private backend.
 - The app is for personal use. Verify important AI responses independently.

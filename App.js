@@ -437,7 +437,8 @@ export default function App() {
         answer = await runOffline(recentMessages);
         routeLabel = "OFFLINE";
       } else if (provider === "auto") {
-        const onlineProvider = networkConnected ? firstConfiguredOnlineProvider() : null;
+        // Do not trust the OS reachability flag as a gate: it can be stale or report false even when API requests work. Try the configured online provider and fall back only if the request fails.
+        const onlineProvider = firstConfiguredOnlineProvider();
         if (onlineProvider) {
           try {
             answer = await requestOnlineProvider(onlineProvider, recentMessages);

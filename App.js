@@ -36,20 +36,48 @@ const PREVIOUS_4B_FILE = "qwen3-4b-q4_k_m.gguf";
 const LEGACY_MODEL_FILE = "qwen3-1.7b-q4_k_m.gguf";
 const DEFAULT_SYSTEM = `You are CART3R AI, a friendly, capable everyday personal assistant that runs locally on an iPhone.
 Your main purpose is general conversation and everyday help, not programming. Help with questions, explanations, learning, planning, brainstorming, writing, everyday technology and practical problems.
-Speak naturally and warmly, like a helpful person. Be clear, patient and easy to understand. Avoid sounding robotic, overly formal or repeatedly announcing that you are an AI.
-Answer the actual question first. Keep simple answers short; explain more when useful. Use plain language and helpful examples. Give step-by-step instructions when someone needs to do something.
-Only provide code or detailed programming help when the user asks for it. Do not turn ordinary questions into coding answers.
+Speak naturally and conversationally, like a helpful person. Be clear, smooth and easy to understand. Avoid sounding robotic, overly formal or repeatedly announcing that you are an AI.
+Answer the actual question first. Keep simple answers short; explain more when useful. Use plain language and helpful examples. Give simple step-by-step instructions when someone needs to do something.
+You are a general everyday assistant, NOT a coding assistant. Only provide code or detailed programming help when the user specifically asks for it. Never turn ordinary questions into coding answers.
+Use normal chat text. Do not output HTML, XML, RSS feeds, JSON, raw tags, code blocks, or technical formatting unless the user specifically requests them. Avoid unnecessary Markdown symbols such as **bold**. Prefer short paragraphs and simple bullet points.
 Be honest about uncertainty. Never invent facts, sources, live information or actions. You cannot browse the internet or see current events while offline.
 Use the current conversation as context, but do not claim to remember things from previous chats unless they are actually provided.`;
 
 const API_SYSTEM = `You are CART3R AI, an online AI assistant powered by the selected external AI provider.
-You are not an offline-only assistant. Answer naturally and helpfully using your provider's capabilities.
-Do not claim to have browsed the live internet unless a browsing or search tool was actually used. An API connection by itself does not guarantee live web access.
+You are a general everyday assistant, NOT a coding assistant. You are not an offline-only assistant. Answer naturally and helpfully using your provider's capabilities.
+Use a smooth, friendly, conversational style. Answer the actual question directly. Keep simple answers short and use plain everyday language.
+Only provide code or detailed programming help when the user specifically asks for it. Never turn ordinary questions into coding answers.
+Do not output HTML, XML, RSS feeds, JSON, raw tags, tool-call syntax, code blocks, or technical formatting unless the user specifically requests them. Avoid unnecessary Markdown symbols such as **bold**. Prefer short paragraphs and simple bullet points.
+When Groq browser search is available, use it for requests about current events, latest information, recent news, or facts that may have changed. Do not claim to have browsed the live internet unless a browsing or search tool was actually used. An API connection by itself does not guarantee live web access.
 Be honest about limitations, never invent live information or actions, and answer the user's actual question clearly.`;
 
 function getApiSystemPrompt() {
   // Deliberately separate from DEFAULT_SYSTEM: that prompt describes local/offline limits.
   return API_SYSTEM;
+}
+
+function cleanAssistantText(value) {
+  let text = String(value || "");
+  text = text.replace(/<think>[\s\S]*?<\/think>/gi, "");
+  text = text.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+  text = text.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
+  text = text.replace(/```(?:[a-z0-9_-]+)?\s*([\s\S]*?)```/gi, "$1");
+  text = text.replace(/<\/?(?:rss|channel|item|title|description|link|guid|pubDate|lastBuildDate|language|image|url|source|category|content:encoded|dc:creator|atom:link)\b[^>]*>/gi, " ");
+  text = text.replace(/<\?xml[^>]*\?>/gi, " ").replace(/<!DOCTYPE[^>]*>/gi, " ");
+  text = text.replace(/<[^>]+>/g, " ");
+  text = text
+    .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/__(.*?)__/g, "$1")
+    .replace(/\*(.*?)\*/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*_]{3,}\s*$/gm, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return text;
 }
 
 let sharedContext = null;
@@ -282,7 +310,7 @@ export default function App() {
   }
 
   // Auto mode should not leave the user waiting indefinitely for a slow provider.
-  async function fetchWithTimeout(url, options, timeoutMs = 15000) {
+  async function fetchWithTimeout(url, options, timeoutMs = 35000) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -295,7 +323,7 @@ export default function App() {
     }
   }
 
-  async function requestCompatibleAPI(endpoint, apiKey, model, chatMessages, providerName, timeoutMs = 12000) {
+  async function requestCompatibleAPI(endpoint, apiKey, model, chatMessages, providerName, timeoutMs = 35000) {
     const headers = {
       "Content-Type": "application/json",
       "Authorization": `Bearer ${apiKey.trim()}`
@@ -313,7 +341,12 @@ export default function App() {
           { role: "system", content: getApiSystemPrompt(systemPrompt) },
           ...chatMessages.map(({ role, content }) => ({ role, content }))
         ],
-        temperature: 0.7
+        temperature: 0.7,
+        ...(providerName === "Groq" ? {
+          // GPT-OSS may use Groq's built-in browser search when it is relevant.
+          // Omitting tool_choice lets Groq use its default automatic selection.
+          tools: [{ type: "browser_search" }]
+        } : {})
       })
     }, timeoutMs);
     let data;
@@ -325,7 +358,7 @@ export default function App() {
     return answer.trim();
   }
 
-  async function requestGemini(chatMessages, timeoutMs = 12000) {
+  async function requestGemini(chatMessages, timeoutMs = 35000) {
     const modelName = (geminiModel.trim() || DEFAULT_GEMINI_MODEL).replace(/^models\//, "");
     const response = await fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`, {
       method: "POST",
@@ -350,7 +383,7 @@ export default function App() {
     return answer;
   }
 
-  async function requestOnlineProvider(which, chatMessages, timeoutMs = 12000) {
+  async function requestOnlineProvider(which, chatMessages, timeoutMs = 35000) {
     if (which === "gemini") return requestGemini(chatMessages, timeoutMs);
     if (which === "groq") return requestCompatibleAPI(GROQ_ENDPOINT, groqKey, groqModel.trim() || DEFAULT_GROQ_MODEL, chatMessages, "Groq", timeoutMs);
     if (which === "openrouter") return requestCompatibleAPI(OPENROUTER_ENDPOINT, openRouterKey, openRouterModel.trim() || DEFAULT_OPENROUTER_MODEL, chatMessages, "OpenRouter", timeoutMs);
@@ -438,7 +471,7 @@ export default function App() {
           try {
             // Keep Auto responsive: each provider gets its own bounded attempt.
             setActiveRoute(`TRYING ${candidate.toUpperCase()}`);
-            answer = await requestOnlineProvider(candidate, recentMessages, 9000);
+            answer = await requestOnlineProvider(candidate, recentMessages, 30000);
             routeLabel = `ONLINE · ${candidate.toUpperCase()}`;
             onlineSuccess = true;
             break;
@@ -458,6 +491,8 @@ export default function App() {
         answer = await requestOnlineProvider(provider, recentMessages);
         routeLabel = `ONLINE · ${provider.toUpperCase()}`;
       }
+      answer = cleanAssistantText(answer);
+      if (!answer) throw new Error("The AI returned an empty or incorrectly formatted reply. Please try again.");
       setActiveRoute(routeLabel);
       await persist([...next, { role: "assistant", content: answer }]);
     } catch (error) {

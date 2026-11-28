@@ -1,52 +1,51 @@
-# CART3R AI — offline iPhone build
+# CART3R AI — Offline + ChatGPT + Gemini iPhone build
 
-CART3R AI is a React Native / Expo app that runs a language model locally on the iPhone. It does **not** use ChatGPT, Gemini, API keys, cloud inference, subscriptions or token billing.
+This version keeps the existing on-device Qwen3 models and adds optional ChatGPT/OpenAI and Google Gemini API connections.
 
-## What this build includes
+## Included
 
 - Black/crimson CART3R AI interface
-- Local chat history and editable assistant instructions
-- On-device inference using `llama.rn` (llama.cpp with iOS Metal acceleration)
-- Qwen3 4B Q4_K_M as the main model
-- Keeps an existing Qwen3 1.7B model as a fallback while the 4B model downloads
-- Downloads to a temporary file and checks it before installing, so an interrupted download does not replace the previous model
-- Local chat history and up to the latest 20 messages supplied as conversation context
-- After the model is downloaded, chat works without Wi-Fi or mobile data
+- **Offline mode:** continues to use the existing `llama.rn` engine and downloaded Qwen3 model files
+- **ChatGPT mode:** calls the OpenAI Chat Completions API using a model ID and API key you provide
+- **Gemini mode:** calls Google's Gemini `generateContent` API using a model ID and API key you provide
+- Provider selection in Settings; the selected provider is saved on the device
+- API keys stored using `expo-secure-store` (iOS Keychain), not in source files or AsyncStorage
+- Existing local chat history and assistant instructions retained
+- Existing Qwen3 4B download and 1.7B fallback logic retained
+- No API keys are bundled in the project
 
-## Model and storage
+## Important about online API modes
 
-The app downloads **Qwen3-4B Q4_K_M GGUF** from the official Qwen Hugging Face repository. The file is approximately 2.5 GB. The model is stored in the app's private documents folder and is not bundled inside the IPA, keeping the IPA much smaller.
+ChatGPT and Gemini API calls require an internet connection and a separate API key from the relevant provider. API use may incur charges and is separate from a ChatGPT/Gemini consumer subscription. Check current provider pricing and model availability before using a key. Only use an API key with the account holder's permission. Never share your key or commit it to GitHub.
 
-If an earlier CART3R build already downloaded `qwen3-1.7b-q4_k_m.gguf`, this version detects and loads it. You can continue using it while you decide whether to upgrade. The new 4B model downloads separately; the old model file is not removed by the upgrade. Allow around **5 GB free during the upgrade** for the new download and existing model backup. The first download needs Wi-Fi. Once installed, model inference works offline.
+Default model IDs are editable in the app settings:
+- OpenAI: `gpt-4o-mini`
+- Gemini: `gemini-2.5-flash`
 
-Qwen3 model repository: https://huggingface.co/Qwen/Qwen3-4B-GGUF (Apache 2.0). `llama.rn` is MIT-licensed. Check the upstream repositories for current notices and terms.
+If a provider retires or changes a model ID, enter a currently supported model ID in Settings. The app uses the official OpenAI Chat Completions endpoint and Google's Gemini `generateContent` endpoint.
 
-A 4B model should provide a noticeable capability improvement over a 1.7B model, but it is still a compact on-device model and will not match the strongest cloud models. Actual speed and memory use depend on available iPhone memory, temperature and background activity. The app is text-only and does not include live web search or image understanding.
+## Offline mode and existing data
 
-## Build from Windows using GitHub Actions
+Offline mode still uses `llama.rn` and the downloaded Qwen3 model stored in the app's private documents folder. The 4B model is downloaded separately from the IPA; the earlier 1.7B file is kept as a fallback. The first model download needs Wi-Fi; local inference works without internet after download.
 
-You do **not** need to run `npm build`, install Node, or install Xcode on your Windows PC. GitHub Actions installs the dependencies and builds the unsigned iOS IPA on a hosted macOS runner.
+The app keeps the same iOS bundle identifier (`com.cart3r.ai`) so install the new IPA **over the existing app** rather than deleting the old app first. This is intended to preserve the app's local model files and chat history. SecureStore uses the iOS Keychain for API keys.
 
-1. Extract this ZIP on your Windows PC.
-2. Upload the **contents** of the `CART3R_AI_Native` folder to the root of your existing private GitHub repository, replacing the old project files. Keep the `.github` folder.
-3. Open the repository's **Actions** tab and allow workflows if GitHub asks.
-4. Select **Build unsigned iOS IPA**, then choose **Run workflow**.
-5. Wait for the workflow to finish. Open the completed run and download the `CART3R-AI-unsigned-ipa` artifact.
-6. Extract the downloaded artifact ZIP. It contains `CART3R_AI.ipa`.
-7. Connect the iPhone to your Windows PC, open Sideloadly, select `CART3R_AI.ipa`, and sign/install it with your own Apple account. Install over the existing app rather than deleting it first if you want to preserve its local chat history and model files.
-8. Open CART3R AI. If the 1.7B model is already installed, it should load automatically. Open Settings and choose **Upgrade to Qwen3 4B** when ready. Keep the app open on Wi-Fi until the download and model loading finish.
-9. Once it says **OFFLINE AI READY**, turn off Wi-Fi/mobile data and try a message to verify offline use.
+## Build from Windows with GitHub Actions
 
-The IPA is unsigned by design; Sideloadly signs it for your device. Free Apple accounts have signing limitations and the app may need to be re-signed periodically.
+1. Extract this ZIP on Windows.
+2. Open your existing private GitHub repository.
+3. Upload the **contents** of the `CART3R_AI_Native` folder to the repository root, replacing the previous project files. Keep the `.github` folder.
+4. Commit the changes to the same branch used by your existing workflow.
+5. Open **Actions** → **Build unsigned iOS IPA** → **Run workflow**.
+6. Download the `CART3R-AI-unsigned-ipa` artifact from the completed run and extract it.
+7. Use Sideloadly to install `CART3R_AI.ipa` over the existing app.
+8. Open CART3R AI → Settings → choose Offline, ChatGPT or Gemini → enter the relevant key/model → Save settings.
 
-## Development notes
+You do not need to run `npm build` locally. GitHub Actions installs dependencies and compiles the iOS app on its hosted macOS runner.
 
-- Expo SDK 54 / React Native New Architecture.
-- `llama.rn` is a native module. This app must be built as a custom native iOS app; it will not run in Expo Go.
-- The GitHub workflow runs `npm install`, Expo prebuild, Xcode compilation, and IPA packaging automatically.
-- The model is downloaded at runtime from Hugging Face; the GitHub build does not download or package the 2.5 GB model.
-- The previous 1.7B model remains stored separately as a fallback until you use the in-app delete control.
+## Notes
 
-## Privacy and limitations
-
-Chat prompts and replies are processed by the local model on the iPhone. Chat history is stored in local app storage. The initial model download contacts Hugging Face; after the model is installed, inference itself does not require an internet connection. Do not treat model responses as guaranteed accurate.
+- ChatGPT and Gemini API modes are online services; offline mode remains local.
+- Chat history is shared between provider modes in this version. Switching providers does not clear it.
+- The API key fields are stored in iOS Keychain via `expo-secure-store`. This is safer than storing keys in plain AsyncStorage, but it does not make an app-distributed personal API key suitable for public release. For a public app, use a private backend.
+- The app is for personal use. Verify important AI responses independently.

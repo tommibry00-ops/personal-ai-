@@ -5,11 +5,22 @@ import {
   Modal, ScrollView
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
 import * as FileSystem from "expo-file-system/legacy";
 import { StatusBar } from "expo-status-bar";
 import { initLlama } from "llama.rn";
 
-const STORE = { history: "cart3r_local_history", system: "cart3r_local_system" };
+const STORE = {
+  history: "cart3r_local_history",
+  system: "cart3r_local_system",
+  provider: "cart3r_provider",
+  openAIModel: "cart3r_openai_model",
+  geminiModel: "cart3r_gemini_model"
+};
+const SECRET = { openAIKey: "cart3r_openai_key", geminiKey: "cart3r_gemini_key" };
+const DEFAULT_OPENAI_MODEL = "gpt-4o-mini";
+const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions";
 const MODEL_FILE = "qwen3-4b-q4_k_m.gguf";
 const MODEL_URL = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf";
 const MODEL_SIZE = "about 2.5 GB";
@@ -31,6 +42,11 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState(DEFAULT_SYSTEM);
+  const [provider, setProvider] = useState("offline");
+  const [openAIKey, setOpenAIKey] = useState("");
+  const [geminiKey, setGeminiKey] = useState("");
+  const [openAIModel, setOpenAIModel] = useState(DEFAULT_OPENAI_MODEL);
+  const [geminiModel, setGeminiModel] = useState(DEFAULT_GEMINI_MODEL);
   const [modelReady, setModelReady] = useState(false);
   const [activeModelName, setActiveModelName] = useState("");
   const activeModelPathRef = useRef(null);
@@ -47,15 +63,25 @@ export default function App() {
     let alive = true;
     (async () => {
       try {
-        const [history, savedSystem, info, legacyInfo] = await Promise.all([
+        const [history, savedSystem, savedProvider, savedOpenAIModel, savedGeminiModel, savedOpenAIKey, savedGeminiKey, info, legacyInfo] = await Promise.all([
           AsyncStorage.getItem(STORE.history),
           AsyncStorage.getItem(STORE.system),
+          AsyncStorage.getItem(STORE.provider),
+          AsyncStorage.getItem(STORE.openAIModel),
+          AsyncStorage.getItem(STORE.geminiModel),
+          SecureStore.getItemAsync(SECRET.openAIKey).catch(() => null),
+          SecureStore.getItemAsync(SECRET.geminiKey).catch(() => null),
           FileSystem.getInfoAsync(modelPath),
           FileSystem.getInfoAsync(legacyModelPath)
         ]);
         if (!alive) return;
         if (history) setMessages(JSON.parse(history));
         if (savedSystem) setSystemPrompt(savedSystem);
+        if (["offline", "openai", "gemini"].includes(savedProvider)) setProvider(savedProvider);
+        if (savedOpenAIModel) setOpenAIModel(savedOpenAIModel);
+        if (savedGeminiModel) setGeminiModel(savedGeminiModel);
+        if (savedOpenAIKey) setOpenAIKey(savedOpenAIKey);
+        if (savedGeminiKey) setGeminiKey(savedGeminiKey);
         if (info.exists && info.size > 2200000000) {
           setModelStatus("Qwen3 4B found · loading into memory…");
           await loadModel(modelPath, "Qwen3 4B Q4_K_M");
@@ -175,12 +201,69 @@ export default function App() {
 
   async function saveSettings() {
     try {
-      await AsyncStorage.setItem(STORE.system, systemPrompt.trim() || DEFAULT_SYSTEM);
+      await Promise.all([
+        AsyncStorage.setItem(STORE.system, systemPrompt.trim() || DEFAULT_SYSTEM),
+        AsyncStorage.setItem(STORE.provider, provider),
+        AsyncStorage.setItem(STORE.openAIModel, openAIModel.trim() || DEFAULT_OPENAI_MODEL),
+        AsyncStorage.setItem(STORE.geminiModel, geminiModel.trim() || DEFAULT_GEMINI_MODEL),
+        openAIKey.trim() ? SecureStore.setItemAsync(SECRET.openAIKey, openAIKey.trim()) : SecureStore.deleteItemAsync(SECRET.openAIKey),
+        geminiKey.trim() ? SecureStore.setItemAsync(SECRET.geminiKey, geminiKey.trim()) : SecureStore.deleteItemAsync(SECRET.geminiKey)
+      ]);
       setSettingsOpen(false);
-      Alert.alert("Saved", "Your CART3R AI instructions were saved on this device.");
-    } catch {
-      Alert.alert("Couldn't save", "Please try again.");
+      Alert.alert("Saved", "Your provider, model choices and instructions were saved. API keys are stored in the iPhone Keychain.");
+    } catch (error) {
+      Alert.alert("Couldn't save settings", error?.message || "Please try again.");
     }
+  }
+
+  async function requestOpenAI(chatMessages) {
+    const response = await fetch(OPENAI_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${openAIKey.trim()}`
+      },
+      body: JSON.stringify({
+        model: openAIModel.trim() || DEFAULT_OPENAI_MODEL,
+        messages: [
+          { role: "system", content: systemPrompt.trim() || DEFAULT_SYSTEM },
+          ...chatMessages.map(({ role, content }) => ({ role, content }))
+        ],
+        temperature: 0.7
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data?.error?.message || `OpenAI request failed (${response.status})`);
+    const answer = data?.choices?.[0]?.message?.content;
+    if (typeof answer !== "string" || !answer.trim()) throw new Error("OpenAI returned an empty or unexpected response.");
+    return answer.trim();
+  }
+
+  async function requestGemini(chatMessages) {
+    const modelName = (geminiModel.trim() || DEFAULT_GEMINI_MODEL).replace(/^models\//, "");
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": geminiKey.trim()
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt.trim() || DEFAULT_SYSTEM }] },
+        contents: chatMessages.map(({ role, content }) => ({
+          role: role === "assistant" ? "model" : "user",
+          parts: [{ text: content }]
+        })),
+        generationConfig: { temperature: 0.7, maxOutputTokens: 2048 }
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      const message = data?.error?.message || `Gemini request failed (${response.status})`;
+      throw new Error(message);
+    }
+    const answer = data?.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("").trim();
+    if (!answer) throw new Error("Gemini returned an empty response. Check the model name and API key.");
+    return answer;
   }
 
   async function deleteModel() {
@@ -205,8 +288,16 @@ export default function App() {
   async function sendMessage() {
     const content = input.trim();
     if (!content || busy) return;
-    if (!sharedContext) {
+    if (provider === "offline" && !sharedContext) {
       Alert.alert("Offline AI isn't ready", "Download the AI model in Settings first. The first download needs Wi-Fi; after that, chats work offline.");
+      return;
+    }
+    if (provider === "openai" && !openAIKey.trim()) {
+      Alert.alert("ChatGPT API key needed", "Add your OpenAI API key in Settings, or switch to Offline AI.");
+      return;
+    }
+    if (provider === "gemini" && !geminiKey.trim()) {
+      Alert.alert("Gemini API key needed", "Add your Gemini API key in Settings, or switch to Offline AI.");
       return;
     }
     const next = [...messages, { role: "user", content }];
@@ -214,23 +305,30 @@ export default function App() {
     await persist(next);
     setBusy(true);
     try {
-      const promptMessages = [
-        { role: "system", content: systemPrompt.trim() || DEFAULT_SYSTEM },
-        ...next.slice(-20).map(({ role, content: text }) => ({ role, content: text }))
-      ];
-      const result = await sharedContext.completion({
-        messages: promptMessages,
-        n_predict: 512,
-        temperature: 0.6,
-        top_p: 0.95,
-        top_k: 20,
-        repeat_penalty: 1.1
-      });
-      const answer = (result?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-      if (!answer) throw new Error("The local model returned an empty answer. Try asking again.");
+      const recentMessages = next.slice(-20).map(({ role, content: text }) => ({ role, content: text }));
+      let answer = "";
+      if (provider === "offline") {
+        const result = await sharedContext.completion({
+          messages: [
+            { role: "system", content: systemPrompt.trim() || DEFAULT_SYSTEM },
+            ...recentMessages
+          ],
+          n_predict: 512,
+          temperature: 0.6,
+          top_p: 0.95,
+          top_k: 20,
+          repeat_penalty: 1.1
+        });
+        answer = (result?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+        if (!answer) throw new Error("The local model returned an empty answer. Try asking again.");
+      } else if (provider === "openai") {
+        answer = await requestOpenAI(recentMessages);
+      } else {
+        answer = await requestGemini(recentMessages);
+      }
       await persist([...next, { role: "assistant", content: answer }]);
     } catch (error) {
-      await persist([...next, { role: "assistant", content: `I hit a local model error: ${error.message}` }]);
+      await persist([...next, { role: "assistant", content: `CART3R AI couldn't get a reply: ${error.message}` }]);
     } finally {
       setBusy(false);
     }
@@ -301,8 +399,8 @@ export default function App() {
         )}
         {(busy || loadingModel) && <View style={styles.thinking}><ActivityIndicator color="#FF334F" /><Text style={styles.thinkingText}>{loadingModel ? "Loading local model…" : "CART3R AI is thinking…"}</Text></View>}
         <View style={styles.composer}>
-          <TextInput value={input} onChangeText={setInput} placeholder="Message CART3R AI…" placeholderTextColor="#858592" multiline style={styles.input} editable={!busy && modelReady} onSubmitEditing={sendMessage} />
-          <TouchableOpacity style={[styles.sendButton, (!input.trim() || busy || !modelReady) && styles.disabled]} onPress={sendMessage} disabled={!input.trim() || busy || !modelReady}>
+          <TextInput value={input} onChangeText={setInput} placeholder="Message CART3R AI…" placeholderTextColor="#858592" multiline style={styles.input} editable={!busy && (provider !== "offline" || modelReady)} onSubmitEditing={sendMessage} />
+          <TouchableOpacity style={[styles.sendButton, (!input.trim() || busy || (provider === "offline" && !modelReady)) && styles.disabled]} onPress={sendMessage} disabled={!input.trim() || busy || (provider === "offline" && !modelReady)}>
             <Text style={styles.sendText}>↑</Text>
           </TouchableOpacity>
         </View>
@@ -312,7 +410,26 @@ export default function App() {
         <View style={styles.modalBackdrop}>
           <ScrollView style={styles.sheet} contentContainerStyle={styles.sheetContent} keyboardShouldPersistTaps="handled">
             <Text style={styles.sheetTitle}>CART3R AI settings</Text>
-            <Text style={styles.sheetCopy}>CART3R uses Qwen3 4B Q4_K_M through llama.cpp, running directly on your iPhone. No Gemini, ChatGPT, API key or paid service is connected. Your previous 1.7B model is kept as a fallback during the upgrade.</Text>
+            <Text style={styles.sheetCopy}>Choose which AI powers your chats. Offline runs on your iPhone; ChatGPT and Gemini need internet and their own API keys. API usage may cost money, so check the provider's billing and only use a key with the account holder's permission.</Text>
+            <Text style={styles.sectionLabel}>AI PROVIDER</Text>
+            <View style={styles.providerRow}>
+              <TouchableOpacity style={[styles.providerButton, provider === "offline" && styles.providerSelected]} onPress={() => setProvider("offline")}><Text style={[styles.providerText, provider === "offline" && styles.providerTextSelected]}>Offline</Text></TouchableOpacity>
+              <TouchableOpacity style={[styles.providerButton, provider === "openai" && styles.providerSelected]} onPress={() => setProvider("openai")}><Text style={[styles.providerText, provider === "openai" && styles.providerTextSelected]}>ChatGPT</Text></TouchableOpacity>
+              <TouchableOpacity style={[styles.providerButton, provider === "gemini" && styles.providerSelected]} onPress={() => setProvider("gemini")}><Text style={[styles.providerText, provider === "gemini" && styles.providerTextSelected]}>Gemini</Text></TouchableOpacity>
+            </View>
+            {provider === "openai" && <View style={styles.providerPanel}>
+              <Text style={styles.sectionLabel}>CHATGPT / OPENAI</Text>
+              <Field label="OpenAI API key" value={openAIKey} onChangeText={setOpenAIKey} secure />
+              <Field label="OpenAI model ID" value={openAIModel} onChangeText={setOpenAIModel} singleLine />
+              <Text style={styles.helperText}>Default: {DEFAULT_OPENAI_MODEL}. You can change this if your account uses a different model.</Text>
+            </View>}
+            {provider === "gemini" && <View style={styles.providerPanel}>
+              <Text style={styles.sectionLabel}>GOOGLE GEMINI</Text>
+              <Field label="Gemini API key" value={geminiKey} onChangeText={setGeminiKey} secure />
+              <Field label="Gemini model ID" value={geminiModel} onChangeText={setGeminiModel} singleLine />
+              <Text style={styles.helperText}>Default: {DEFAULT_GEMINI_MODEL}. You can change this if your account uses a different model.</Text>
+            </View>}
+            <Text style={styles.helperText}>API keys are saved in the iPhone Keychain, not in the project source. Leave a key blank and save to clear it.</Text>
             <View style={styles.statusCard}>
               <Text style={styles.statusTitle}>{modelReady ? "●  OFFLINE AI READY" : "○  MODEL STATUS"}</Text>
               <Text style={styles.statusCopy}>{modelStatus}</Text>
@@ -329,16 +446,25 @@ export default function App() {
           </ScrollView>
         </View>
       </Modal>
-      <Text style={styles.footer}>CART3R AI · Runs locally on this device</Text>
+      <Text style={styles.footer}>CART3R AI · Offline, ChatGPT and Gemini</Text>
     </SafeAreaView>
   );
 }
 
-function Field({ label, value, onChangeText }) {
+function Field({ label, value, onChangeText, secure = false, singleLine = false }) {
   return (
     <View style={styles.field}>
       <Text style={styles.fieldLabel}>{label}</Text>
-      <TextInput value={value} onChangeText={onChangeText} multiline autoCapitalize="sentences" autoCorrect style={[styles.fieldInput, { minHeight: 90, textAlignVertical: "top" }]} />
+      <TextInput
+        value={value}
+        onChangeText={onChangeText}
+        multiline={!secure && !singleLine}
+        secureTextEntry={secure}
+        autoCapitalize={secure || singleLine ? "none" : "sentences"}
+        autoCorrect={!secure && !singleLine}
+        autoComplete={secure ? "off" : "off"}
+        style={[styles.fieldInput, !singleLine && !secure ? { minHeight: 90, textAlignVertical: "top" } : null]}
+      />
     </View>
   );
 }
@@ -358,6 +484,9 @@ const styles = StyleSheet.create({
   thinking: { flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 17, paddingBottom: 8 }, thinkingText: { color: "#A5A5B3", fontSize: 12 }, composer: { marginHorizontal: 12, marginVertical: 8, padding: 8, borderRadius: 18, borderWidth: 1, borderColor: "#45404B", backgroundColor: "#171720", flexDirection: "row", alignItems: "flex-end" },
   input: { flex: 1, minHeight: 42, maxHeight: 120, color: "#FFF", paddingHorizontal: 8, paddingTop: 10, paddingBottom: 8 }, sendButton: { width: 42, height: 42, borderRadius: 13, backgroundColor: "#FF334F", alignItems: "center", justifyContent: "center" }, disabled: { opacity: 0.45 }, sendText: { color: "#FFF", fontSize: 25, fontWeight: "800", marginTop: -3 },
   footer: { textAlign: "center", color: "#777784", fontSize: 10, paddingBottom: 7 }, modalBackdrop: { flex: 1, backgroundColor: "#000B", justifyContent: "flex-end" }, sheet: { maxHeight: "92%", backgroundColor: "#171720", borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: 1, borderColor: "#39313A" }, sheetContent: { padding: 20, paddingBottom: 34 },
-  sheetTitle: { color: "#FFF", fontSize: 22, fontWeight: "800", marginBottom: 8 }, sheetCopy: { color: "#B7B7C2", lineHeight: 19, marginBottom: 10 }, field: { marginTop: 12 }, fieldLabel: { color: "#B7B7C2", fontSize: 12, marginBottom: 6 }, fieldInput: { color: "#FFF", backgroundColor: "#0D0D13", borderWidth: 1, borderColor: "#393946", borderRadius: 11, padding: 12 },
+  sheetTitle: { color: "#FFF", fontSize: 22, fontWeight: "800", marginBottom: 8 }, sheetCopy: { color: "#B7B7C2", lineHeight: 19, marginBottom: 10 },
+  sectionLabel: { color: "#FF8292", fontSize: 10, fontWeight: "900", letterSpacing: 1.2, marginTop: 12, marginBottom: 7 },
+  providerRow: { flexDirection: "row", gap: 7, marginBottom: 8 }, providerButton: { flex: 1, paddingVertical: 12, borderRadius: 10, borderWidth: 1, borderColor: "#393946", backgroundColor: "#0D0D13", alignItems: "center" },
+  providerSelected: { backgroundColor: "#85152B", borderColor: "#FF334F" }, providerText: { color: "#B7B7C2", fontSize: 12, fontWeight: "700" }, providerTextSelected: { color: "#FFF" }, providerPanel: { padding: 12, borderRadius: 12, borderWidth: 1, borderColor: "#39313A", backgroundColor: "#111119", marginTop: 8 }, helperText: { color: "#858592", fontSize: 11, lineHeight: 16, marginTop: 7 }, field: { marginTop: 12 }, fieldLabel: { color: "#B7B7C2", fontSize: 12, marginBottom: 6 }, fieldInput: { color: "#FFF", backgroundColor: "#0D0D13", borderWidth: 1, borderColor: "#393946", borderRadius: 11, padding: 12 },
   secondaryButton: { padding: 13, alignItems: "center", marginTop: 5 }, closeButton: { padding: 12, alignItems: "center" }, secondaryText: { color: "#C5C5CF" }, dangerText: { color: "#FF8292", fontWeight: "700" }
 });

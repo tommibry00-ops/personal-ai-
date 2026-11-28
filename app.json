@@ -1,15 +1,14 @@
 {
   "expo": {
-    "icon": "./icon.png",
     "name": "CART3R AI",
     "slug": "cart3r-ai",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.cart3r.ai",
-      "buildNumber": "2"
+      "buildNumber": "3"
     },
     "android": {
       "package": "com.cart3r.ai",
@@ -25,7 +24,8 @@
           "entitlementsProfile": "production",
           "forceCxx20": true
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "newArchEnabled": true
   }

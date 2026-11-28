@@ -268,8 +268,22 @@ export default function App() {
     }
   }
 
+  // Auto mode should not leave the user waiting indefinitely for a slow provider.
+  async function fetchWithTimeout(url, options, timeoutMs = 15000) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } catch (error) {
+      if (error?.name === "AbortError") throw new Error("Online AI took longer than 15 seconds. Switching to offline AI.");
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   async function requestCompatibleAPI(endpoint, apiKey, model, chatMessages, providerName) {
-    const response = await fetch(endpoint, {
+    const response = await fetchWithTimeout(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey.trim()}` },
       body: JSON.stringify({
@@ -289,7 +303,7 @@ export default function App() {
   }
 
   async function requestOpenAI(chatMessages) {
-    const response = await fetch(OPENAI_ENDPOINT, {
+    const response = await fetchWithTimeout(OPENAI_ENDPOINT, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -313,7 +327,7 @@ export default function App() {
 
   async function requestGemini(chatMessages) {
     const modelName = (geminiModel.trim() || DEFAULT_GEMINI_MODEL).replace(/^models\//, "");
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`, {
+    const response = await fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -347,8 +361,9 @@ export default function App() {
   }
 
   function firstConfiguredOnlineProvider() {
-    if (geminiKey.trim()) return "gemini";
+    // Prefer Groq for a quick first response, then try the other configured services.
     if (groqKey.trim()) return "groq";
+    if (geminiKey.trim()) return "gemini";
     if (openRouterKey.trim()) return "openrouter";
     if (openAIKey.trim()) return "openai";
     return null;

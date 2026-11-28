@@ -313,10 +313,9 @@ export default function App() {
           { role: "system", content: getApiSystemPrompt(systemPrompt) },
           ...chatMessages.map(({ role, content }) => ({ role, content }))
         ],
-        temperature: 0.7,
-        // Use the standard chat-completions schema for both providers.
-        // Groq browser search requires its separate Responses API and is not
-        // compatible with this Chat Completions request format.
+        // Groq's GPT-OSS models require temperature=1. Other providers
+        // retain the normal assistant temperature.
+        temperature: providerName === "Groq" && model.trim().startsWith("openai/gpt-oss-") ? 1 : 0.7
       })
     }, timeoutMs);
     let data;

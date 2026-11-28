@@ -314,12 +314,9 @@ export default function App() {
           ...chatMessages.map(({ role, content }) => ({ role, content }))
         ],
         temperature: 0.7,
-        ...(providerName === "Groq" ? {
-          // GPT-OSS may call Groq's built-in browser tool. Explicitly enable it
-          // and allow automatic tool selection to avoid the tool_choice=none error.
-          tools: [{ type: "browser_search" }],
-          tool_choice: "auto"
-        } : {})
+        // Use the standard chat-completions schema for both providers.
+        // Groq browser search requires its separate Responses API and is not
+        // compatible with this Chat Completions request format.
       })
     }, timeoutMs);
     let data;
@@ -336,11 +333,14 @@ export default function App() {
       const metadata = err?.metadata ? JSON.stringify(err.metadata) : "";
       const requestId = response.headers?.get?.("x-request-id") || response.headers?.get?.("x-openrouter-request-id");
       const details = [
-        `OpenRouter model: ${model.trim()}`,
+        `${providerName} model: ${model.trim()}`,
         `HTTP status: ${response.status}`,
         code ? `Error code: ${code}` : "",
         requestId ? `Request ID: ${requestId}` : "",
-        metadata ? `Provider details: ${metadata.slice(0, 700)}` : ""
+        metadata ? `Provider details: ${metadata.slice(0, 700)}` : "",
+        response.status === 429
+          ? "This is a rate limit or usage-quota response. Your API key is not necessarily invalid. Try another provider or wait for the provider's limit to reset."
+          : ""
       ].filter(Boolean).join("\n");
       throw new Error(`${providerName}: ${message}\n\n${details}`);
     }
@@ -463,7 +463,7 @@ export default function App() {
           try {
             // Keep Auto responsive: each provider gets its own bounded attempt.
             setActiveRoute(`TRYING ${candidate.toUpperCase()}`);
-            answer = await requestOnlineProvider(candidate, recentMessages, 30000);
+            answer = await requestOnlineProvider(candidate, recentMessages, 12000);
             routeLabel = `ONLINE · ${candidate.toUpperCase()}`;
             onlineSuccess = true;
             break;

@@ -30,18 +30,18 @@ const DEFAULT_OPENROUTER_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
 const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
 const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
 const OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions";
-const MODEL_FILE = "qwen3-4b-q4_k_m.gguf";
-const MODEL_URL = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf";
-const MODEL_SIZE = "about 2.5 GB";
+const MODEL_FILE = "qwen3-0.6b-q4_k_m.gguf";
+const MODEL_URL = "https://huggingface.co/second-state/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf";
+const MODEL_SIZE = "about 484 MB";
+const PREVIOUS_4B_FILE = "qwen3-4b-q4_k_m.gguf";
 const LEGACY_MODEL_FILE = "qwen3-1.7b-q4_k_m.gguf";
-const DEFAULT_SYSTEM = `You are CART3R AI, a capable, practical personal assistant running locally on an iPhone.
-Be accurate, thoughtful and useful. Follow the user's actual request and don't invent facts, sources, actions or capabilities.
-For difficult questions, reason carefully before answering, but show only the useful conclusion and explanation.
-Explain technical topics in clear steps. For coding, provide complete, runnable examples when practical and explain where they go.
-If a request is ambiguous, ask one focused question. If you are unsure, say so rather than guessing.
-Use concise, natural language by default. Add detail when it helps. Avoid repeating the user's question.
-Remember relevant details from the current conversation while they remain in the chat context. Do not claim to remember information that is not present.
-CART3R AI is offline: do not claim to browse the internet, access live information, view files or perform actions unless those capabilities are actually provided.`;
+const DEFAULT_SYSTEM = `You are CART3R AI, a friendly, capable everyday personal assistant that runs locally on an iPhone.
+Your main purpose is general conversation and everyday help, not programming. Help with questions, explanations, learning, planning, brainstorming, writing, everyday technology and practical problems.
+Speak naturally and warmly, like a helpful person. Be clear, patient and easy to understand. Avoid sounding robotic, overly formal or repeatedly announcing that you are an AI.
+Answer the actual question first. Keep simple answers short; explain more when useful. Use plain language and helpful examples. Give step-by-step instructions when someone needs to do something.
+Only provide code or detailed programming help when the user asks for it. Do not turn ordinary questions into coding answers.
+Be honest about uncertainty. Never invent facts, sources, live information or actions. You cannot browse the internet or see current events while offline.
+Use the current conversation as context, but do not claim to remember things from previous chats unless they are actually provided.`;
 
 let sharedContext = null;
 
@@ -103,14 +103,22 @@ export default function App() {
         if (savedGeminiKey) setGeminiKey(savedGeminiKey);
         if (savedGroqKey) setGroqKey(savedGroqKey);
         if (savedOpenRouterKey) setOpenRouterKey(savedOpenRouterKey);
-        if (info.exists && info.size > 2200000000) {
-          setModelStatus("Qwen3 4B found · loading into memory…");
-          await loadModel(modelPath, "Qwen3 4B Q4_K_M");
+        const previous4BPath = `${FileSystem.documentDirectory}${PREVIOUS_4B_FILE}`;
+        const [compactInfo, previous4BInfo] = await Promise.all([
+          FileSystem.getInfoAsync(modelPath),
+          FileSystem.getInfoAsync(previous4BPath)
+        ]);
+        if (compactInfo.exists && compactInfo.size > 400000000) {
+          setModelStatus("Compact Qwen3 0.6B found · loading…");
+          await loadModel(modelPath, "Qwen3 0.6B Q4_K_M");
+        } else if (previous4BInfo.exists && previous4BInfo.size > 2200000000) {
+          setModelStatus("Previous Qwen3 4B found · loading…");
+          await loadModel(previous4BPath, "Qwen3 4B Q4_K_M");
         } else if (legacyInfo.exists && legacyInfo.size > 500000000) {
-          setModelStatus("Previous Qwen3 model found · loading…");
+          setModelStatus("Previous Qwen3 1.7B found · loading…");
           await loadModel(legacyModelPath, "Qwen3 1.7B Q4_K_M");
         } else {
-          setModelStatus("AI model not installed · download once to use offline");
+          setModelStatus("Compact offline AI not installed · download once to use offline");
         }
       } catch (error) {
         if (alive) setModelStatus(`Couldn't check model: ${error.message}`);
@@ -124,7 +132,7 @@ export default function App() {
     try { await AsyncStorage.setItem(STORE.history, JSON.stringify(next)); } catch {}
   }
 
-  async function loadModel(path = modelPath, modelName = "Qwen3 4B Q4_K_M") {
+  async function loadModel(path = modelPath, modelName = "Qwen3 0.6B Q4_K_M") {
     if (sharedContext && activeModelPathRef.current === path) {
       setModelReady(true);
       setActiveModelName(modelName);
@@ -142,8 +150,8 @@ export default function App() {
       setModelReady(false);
       sharedContext = await initLlama({
         model: path,
-        n_ctx: 4096,
-        n_batch: 256,
+        n_ctx: 2048,
+        n_batch: 128,
         n_gpu_layers: 99,
         use_mlock: false
       });
@@ -166,11 +174,11 @@ export default function App() {
     if (downloading || loadingModel) return;
     setDownloading(true);
     setDownloadProgress(0);
-    setModelStatus("Downloading Qwen3 4B · keep the app open");
+    setModelStatus("Downloading compact Qwen3 0.6B · keep the app open");
     const tempPath = `${modelPath}.download`;
     try {
-      // Download to a temporary file. The existing 1.7B model is kept untouched
-      // until the new 4B file has completed and passed a size check.
+      // Download to a temporary file. Existing model files are kept untouched
+      // until the compact model has completed and passed a size check.
       await FileSystem.deleteAsync(tempPath, { idempotent: true });
       const task = FileSystem.createDownloadResumable(
         MODEL_URL,
@@ -187,27 +195,37 @@ export default function App() {
       downloadRef.current = null;
       if (!result?.uri) throw new Error("The model download did not finish.");
       const info = await FileSystem.getInfoAsync(result.uri);
-      if (!info.exists || info.size < 2200000000) {
-        throw new Error("The Qwen3 4B file looks incomplete. Your previous model has been kept.");
+      if (!info.exists || info.size < 400000000) {
+        throw new Error("The compact Qwen3 file looks incomplete. Your previous model has been kept.");
       }
       setDownloadProgress(100);
-      setModelStatus("Download complete · installing Qwen3 4B…");
+      setModelStatus("Download complete · installing compact Qwen3…");
       await FileSystem.deleteAsync(modelPath, { idempotent: true });
       await FileSystem.moveAsync({ from: tempPath, to: modelPath });
       try {
-        await loadModel(modelPath, "Qwen3 4B Q4_K_M");
+        await loadModel(modelPath, "Qwen3 0.6B Q4_K_M");
+        // Once the compact model has loaded successfully, remove larger old
+        // models to reclaim phone storage. Keep them until this point as fallback.
+        await FileSystem.deleteAsync(legacyModelPath, { idempotent: true });
+        await FileSystem.deleteAsync(`${FileSystem.documentDirectory}${PREVIOUS_4B_FILE}`, { idempotent: true });
       } catch (loadError) {
-        const oldInfo = await FileSystem.getInfoAsync(legacyModelPath);
-        if (oldInfo.exists && oldInfo.size > 500000000) {
+        const previous4BPath = `${FileSystem.documentDirectory}${PREVIOUS_4B_FILE}`;
+        const old4BInfo = await FileSystem.getInfoAsync(previous4BPath);
+        const old17BInfo = await FileSystem.getInfoAsync(legacyModelPath);
+        if (old4BInfo.exists && old4BInfo.size > 2200000000) {
+          await loadModel(previous4BPath, "Qwen3 4B Q4_K_M");
+          throw new Error(`The compact model downloaded but couldn't load. Your previous 4B model is still available. ${loadError.message}`);
+        }
+        if (old17BInfo.exists && old17BInfo.size > 500000000) {
           await loadModel(legacyModelPath, "Qwen3 1.7B Q4_K_M");
-          throw new Error(`Qwen3 4B downloaded but couldn't load on this attempt. Your previous 1.7B model is ready. ${loadError.message}`);
+          throw new Error(`The compact model downloaded but couldn't load. Your previous 1.7B model is still available. ${loadError.message}`);
         }
         throw loadError;
       }
     } catch (error) {
       downloadRef.current = null;
       setModelStatus(`Upgrade failed: ${error.message}`);
-      Alert.alert("Model upgrade failed", `${error.message}\n\nCheck Wi-Fi and make sure you have around 5 GB of free storage during the upgrade. Your previous model file is kept.`);
+      Alert.alert("Model upgrade failed", `${error.message}\n\nCheck Wi-Fi and make sure you have around 1 GB of free storage. Your previous model files are kept.`);
     } finally {
       setDownloading(false);
     }
@@ -312,15 +330,16 @@ export default function App() {
   }
 
   async function deleteModel() {
-    Alert.alert("Delete offline models?", "This removes downloaded AI model files (up to about 2.5 GB each). You can download Qwen3 4B again later.", [
+    Alert.alert("Delete offline models?", "This removes all downloaded offline AI model files from this phone. You can download the compact model again later.", [
       { text: "Cancel", style: "cancel" },
-      { text: "Delete model", style: "destructive", onPress: async () => {
+      { text: "Delete models", style: "destructive", onPress: async () => {
         try {
           if (sharedContext?.release) await sharedContext.release();
           sharedContext = null;
           activeModelPathRef.current = null;
           await FileSystem.deleteAsync(modelPath, { idempotent: true });
           await FileSystem.deleteAsync(legacyModelPath, { idempotent: true });
+          await FileSystem.deleteAsync(`${FileSystem.documentDirectory}${PREVIOUS_4B_FILE}`, { idempotent: true });
           await FileSystem.deleteAsync(`${modelPath}.download`, { idempotent: true });
           setModelReady(false);
           setActiveModelName("");
@@ -361,8 +380,8 @@ export default function App() {
             { role: "system", content: systemPrompt.trim() || DEFAULT_SYSTEM },
             ...recentMessages
           ],
-          n_predict: 512,
-          temperature: 0.6,
+          n_predict: 384,
+          temperature: 0.7,
           top_p: 0.95,
           top_k: 20,
           repeat_penalty: 1.1
@@ -431,10 +450,10 @@ export default function App() {
               {(downloading || loadingModel) ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryText}>Download offline AI · {MODEL_SIZE}</Text>}
             </TouchableOpacity>}
             {modelReady && <Text style={styles.readyNote}>You're ready · {activeModelName}. Try asking CART3R something below.</Text>}
-            {modelReady && activeModelName !== "Qwen3 4B Q4_K_M" && <TouchableOpacity style={styles.secondaryButton} onPress={downloadModel} disabled={downloading || loadingModel}>
-              <Text style={styles.secondaryText}>Upgrade to Qwen3 4B · {MODEL_SIZE}</Text>
+            {modelReady && activeModelName !== "Qwen3 0.6B Q4_K_M" && <TouchableOpacity style={styles.secondaryButton} onPress={downloadModel} disabled={downloading || loadingModel}>
+              <Text style={styles.secondaryText}>Switch to compact Qwen3 · {MODEL_SIZE}</Text>
             </TouchableOpacity>}
-            <Text style={styles.modelNote}>Qwen3 4B is about 2.5 GB. Allow around 5 GB free while upgrading so your previous model can stay as a backup. First download needs Wi-Fi; chats then run offline.</Text>
+            <Text style={styles.modelNote}>Compact Qwen3 0.6B is about 484 MB. It is smaller and lighter, but less capable than larger models. Download over Wi-Fi once; chats then run offline.</Text>
             {[
               "Explain a difficult topic simply",
               "Help me plan a Roblox game",
@@ -503,8 +522,8 @@ export default function App() {
               <Text style={styles.statusCopy}>{modelStatus}</Text>
               {downloading && <Text style={styles.progressText}>{downloadProgress}% downloaded</Text>}
             </View>
-            {(!modelReady || activeModelName !== "Qwen3 4B Q4_K_M") && <TouchableOpacity style={styles.primaryButton} onPress={downloadModel} disabled={downloading || loadingModel}>
-              {(downloading || loadingModel) ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryText}>{modelReady ? "Upgrade to Qwen3 4B" : "Download Qwen3 4B"} · {MODEL_SIZE}</Text>}
+            {(!modelReady || activeModelName !== "Qwen3 0.6B Q4_K_M") && <TouchableOpacity style={styles.primaryButton} onPress={downloadModel} disabled={downloading || loadingModel}>
+              {(downloading || loadingModel) ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryText}>{modelReady ? "Switch to compact offline AI" : "Download compact offline AI"} · {MODEL_SIZE}</Text>}
             </TouchableOpacity>}
             {downloading && <TouchableOpacity style={styles.secondaryButton} onPress={cancelDownload}><Text style={styles.secondaryText}>Cancel download</Text></TouchableOpacity>}
             {modelReady && <TouchableOpacity style={styles.secondaryButton} onPress={deleteModel}><Text style={styles.dangerText}>Delete downloaded model files</Text></TouchableOpacity>}

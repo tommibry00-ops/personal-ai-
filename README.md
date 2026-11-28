@@ -5,7 +5,7 @@ This version keeps the existing on-device Qwen3 models and adds optional ChatGPT
 ## Included
 
 - Black/crimson CART3R AI interface
-- **Offline mode:** continues to use the existing `llama.rn` engine and downloaded Qwen3 model files
+- **Offline mode:** uses `llama.rn` with a compact Qwen3 0.6B Q4_K_M model (about 484 MB)
 - **ChatGPT mode:** calls the OpenAI Chat Completions API using a model ID and API key you provide
 - **Gemini mode:** calls Google's Gemini `generateContent` API using a model ID and API key you provide
 - **Groq mode:** calls Groq's OpenAI-compatible chat completions API
@@ -13,7 +13,7 @@ This version keeps the existing on-device Qwen3 models and adds optional ChatGPT
 - Provider selection in Settings; the selected provider is saved on the device
 - API keys stored using `expo-secure-store` (iOS Keychain), not in source files or AsyncStorage
 - Existing local chat history and assistant instructions retained
-- Existing Qwen3 4B download and 1.7B fallback logic retained
+- Existing 4B and 1.7B model files are detected as fallbacks; after the compact model loads successfully, older larger model files are removed to save storage
 - No API keys are bundled in the project
 
 ## Important about online API modes
@@ -30,7 +30,7 @@ If a provider retires or changes a model ID, enter a currently supported model I
 
 ## Offline mode and existing data
 
-Offline mode still uses `llama.rn` and the downloaded Qwen3 model stored in the app's private documents folder. The 4B model is downloaded separately from the IPA; the earlier 1.7B file is kept as a fallback. The first model download needs Wi-Fi; local inference works without internet after download.
+Offline mode uses `llama.rn` and a Qwen3 0.6B Q4_K_M GGUF model (about 484 MB) stored in the app's private documents folder. The model is downloaded separately from the IPA, so the IPA itself stays small. The first model download should be done over Wi-Fi; local inference works without internet after download. Existing Qwen3 4B or 1.7B model files are recognised during the update and are only removed after the smaller model has downloaded and loaded successfully. The compact model uses less storage and memory, but is less capable than larger models.
 
 The app keeps the same iOS bundle identifier (`com.cart3r.ai`) so install the new IPA **over the existing app** rather than deleting the old app first. This is intended to preserve the app's local model files and chat history. SecureStore uses the iOS Keychain for API keys.
 

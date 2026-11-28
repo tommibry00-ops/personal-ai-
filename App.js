@@ -15,22 +15,20 @@ const STORE = {
   history: "cart3r_local_history",
   system: "cart3r_local_system",
   provider: "cart3r_provider",
-  openAIModel: "cart3r_openai_model",
   geminiModel: "cart3r_gemini_model",
   groqModel: "cart3r_groq_model",
   openRouterModel: "cart3r_openrouter_model"
 };
 const SECRET = {
-  openAIKey: "cart3r_openai_key", geminiKey: "cart3r_gemini_key",
-  groqKey: "cart3r_groq_key", openRouterKey: "cart3r_openrouter_key"
+  geminiKey: "cart3r_gemini_key",
+  groqKey: "cart3r_groq_key",
+  openRouterKey: "cart3r_openrouter_key"
 };
-const DEFAULT_OPENAI_MODEL = "gpt-4o-mini";
-const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
-const DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile";
-const DEFAULT_OPENROUTER_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
+const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
+const DEFAULT_OPENROUTER_MODEL = "openrouter/free";
 const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
 const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
-const OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions";
 const MODEL_FILE = "qwen3-0.6b-q4_k_m.gguf";
 const MODEL_URL = "https://huggingface.co/second-state/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf";
 const MODEL_SIZE = "about 484 MB";
@@ -44,6 +42,16 @@ Only provide code or detailed programming help when the user asks for it. Do not
 Be honest about uncertainty. Never invent facts, sources, live information or actions. You cannot browse the internet or see current events while offline.
 Use the current conversation as context, but do not claim to remember things from previous chats unless they are actually provided.`;
 
+const API_SYSTEM = `You are CART3R AI, an online AI assistant powered by the selected external AI provider.
+You are not an offline-only assistant. Answer naturally and helpfully using your provider's capabilities.
+Do not claim to have browsed the live internet unless a browsing or search tool was actually used. An API connection by itself does not guarantee live web access.
+Be honest about limitations, never invent live information or actions, and answer the user's actual question clearly.`;
+
+function getApiSystemPrompt() {
+  // Deliberately separate from DEFAULT_SYSTEM: that prompt describes local/offline limits.
+  return API_SYSTEM;
+}
+
 let sharedContext = null;
 
 export default function App() {
@@ -55,13 +63,11 @@ export default function App() {
   const [provider, setProvider] = useState("auto");
   const [networkConnected, setNetworkConnected] = useState(false);
   const [activeRoute, setActiveRoute] = useState("AUTO");
-  const [openAIKey, setOpenAIKey] = useState("");
   const [geminiKey, setGeminiKey] = useState("");
   const [groqKey, setGroqKey] = useState("");
   const [openRouterKey, setOpenRouterKey] = useState("");
   const [groqModel, setGroqModel] = useState(DEFAULT_GROQ_MODEL);
   const [openRouterModel, setOpenRouterModel] = useState(DEFAULT_OPENROUTER_MODEL);
-  const [openAIModel, setOpenAIModel] = useState(DEFAULT_OPENAI_MODEL);
   const [geminiModel, setGeminiModel] = useState(DEFAULT_GEMINI_MODEL);
   const [modelReady, setModelReady] = useState(false);
   const [activeModelName, setActiveModelName] = useState("");
@@ -85,15 +91,13 @@ export default function App() {
     });
     (async () => {
       try {
-        const [history, savedSystem, savedProvider, savedOpenAIModel, savedGeminiModel, savedGroqModel, savedOpenRouterModel, savedOpenAIKey, savedGeminiKey, savedGroqKey, savedOpenRouterKey, info, legacyInfo] = await Promise.all([
+        const [history, savedSystem, savedProvider, savedGeminiModel, savedGroqModel, savedOpenRouterModel, savedGeminiKey, savedGroqKey, savedOpenRouterKey, info, legacyInfo] = await Promise.all([
           AsyncStorage.getItem(STORE.history),
           AsyncStorage.getItem(STORE.system),
           AsyncStorage.getItem(STORE.provider),
-          AsyncStorage.getItem(STORE.openAIModel),
           AsyncStorage.getItem(STORE.geminiModel),
           AsyncStorage.getItem(STORE.groqModel),
           AsyncStorage.getItem(STORE.openRouterModel),
-          SecureStore.getItemAsync(SECRET.openAIKey).catch(() => null),
           SecureStore.getItemAsync(SECRET.geminiKey).catch(() => null),
           SecureStore.getItemAsync(SECRET.groqKey).catch(() => null),
           SecureStore.getItemAsync(SECRET.openRouterKey).catch(() => null),
@@ -103,15 +107,26 @@ export default function App() {
         if (!alive) return;
         if (history) setMessages(JSON.parse(history));
         if (savedSystem) setSystemPrompt(savedSystem);
-        if (["auto", "offline", "openai", "gemini", "groq", "openrouter"].includes(savedProvider)) setProvider(savedProvider);
-        if (savedOpenAIModel) setOpenAIModel(savedOpenAIModel);
-        if (savedGeminiModel) setGeminiModel(savedGeminiModel);
-        if (savedGroqModel) setGroqModel(savedGroqModel);
-        if (savedOpenRouterModel) setOpenRouterModel(savedOpenRouterModel);
-        if (savedOpenAIKey) setOpenAIKey(savedOpenAIKey);
+        if (["auto", "offline", "gemini", "groq", "openrouter"].includes(savedProvider)) setProvider(savedProvider); else if (savedProvider === "openai") setProvider("auto");
+        if (savedGeminiModel) {
+          // Google is ending Gemini 2.5 API access on 1 December 2026.
+          setGeminiModel(savedGeminiModel === "gemini-2.5-flash" ? DEFAULT_GEMINI_MODEL : savedGeminiModel);
+        }
+        if (savedGroqModel) {
+          // Groq retired llama-3.3-70b-versatile in August 2026. Migrate the old default.
+          setGroqModel(savedGroqModel === "llama-3.3-70b-versatile" ? DEFAULT_GROQ_MODEL : savedGroqModel);
+        }
+        if (savedOpenRouterModel) {
+          setOpenRouterModel(savedOpenRouterModel === "meta-llama/llama-3.3-70b-instruct:free" ? DEFAULT_OPENROUTER_MODEL : savedOpenRouterModel);
+        }
         if (savedGeminiKey) setGeminiKey(savedGeminiKey);
         if (savedGroqKey) setGroqKey(savedGroqKey);
         if (savedOpenRouterKey) setOpenRouterKey(savedOpenRouterKey);
+        // ChatGPT/OpenAI is intentionally removed from this build. Clear its old saved credentials.
+        await Promise.all([
+          SecureStore.deleteItemAsync("cart3r_openai_key").catch(() => {}),
+          AsyncStorage.removeItem("cart3r_openai_model").catch(() => {})
+        ]);
         const previous4BPath = `${FileSystem.documentDirectory}${PREVIOUS_4B_FILE}`;
         const [compactInfo, previous4BInfo] = await Promise.all([
           FileSystem.getInfoAsync(modelPath),
@@ -252,11 +267,9 @@ export default function App() {
       await Promise.all([
         AsyncStorage.setItem(STORE.system, systemPrompt.trim() || DEFAULT_SYSTEM),
         AsyncStorage.setItem(STORE.provider, provider),
-        AsyncStorage.setItem(STORE.openAIModel, openAIModel.trim() || DEFAULT_OPENAI_MODEL),
         AsyncStorage.setItem(STORE.geminiModel, geminiModel.trim() || DEFAULT_GEMINI_MODEL),
         AsyncStorage.setItem(STORE.groqModel, groqModel.trim() || DEFAULT_GROQ_MODEL),
         AsyncStorage.setItem(STORE.openRouterModel, openRouterModel.trim() || DEFAULT_OPENROUTER_MODEL),
-        openAIKey.trim() ? SecureStore.setItemAsync(SECRET.openAIKey, openAIKey.trim()) : SecureStore.deleteItemAsync(SECRET.openAIKey),
         geminiKey.trim() ? SecureStore.setItemAsync(SECRET.geminiKey, geminiKey.trim()) : SecureStore.deleteItemAsync(SECRET.geminiKey),
         groqKey.trim() ? SecureStore.setItemAsync(SECRET.groqKey, groqKey.trim()) : SecureStore.deleteItemAsync(SECRET.groqKey),
         openRouterKey.trim() ? SecureStore.setItemAsync(SECRET.openRouterKey, openRouterKey.trim()) : SecureStore.deleteItemAsync(SECRET.openRouterKey)
@@ -275,57 +288,44 @@ export default function App() {
     try {
       return await fetch(url, { ...options, signal: controller.signal });
     } catch (error) {
-      if (error?.name === "AbortError") throw new Error("Online AI took longer than 15 seconds. Switching to offline AI.");
+      if (error?.name === "AbortError") throw new Error("Online AI request timed out. Trying the next provider or offline AI.");
       throw error;
     } finally {
       clearTimeout(timeout);
     }
   }
 
-  async function requestCompatibleAPI(endpoint, apiKey, model, chatMessages, providerName) {
+  async function requestCompatibleAPI(endpoint, apiKey, model, chatMessages, providerName, timeoutMs = 12000) {
+    const headers = {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${apiKey.trim()}`
+    };
+    if (providerName === "OpenRouter") {
+      headers["HTTP-Referer"] = "https://cart3r.ai";
+      headers["X-Title"] = "CART3R AI";
+    }
     const response = await fetchWithTimeout(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey.trim()}` },
+      headers,
       body: JSON.stringify({
         model: model.trim(),
         messages: [
-          { role: "system", content: systemPrompt.trim() || DEFAULT_SYSTEM },
+          { role: "system", content: getApiSystemPrompt(systemPrompt) },
           ...chatMessages.map(({ role, content }) => ({ role, content }))
         ],
         temperature: 0.7
       })
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data?.error?.message || `${providerName} request failed (${response.status})`);
-    const answer = data?.choices?.[0]?.message?.content;
-    if (typeof answer !== "string" || !answer.trim()) throw new Error(`${providerName} returned an empty or unexpected response.`);
+    }, timeoutMs);
+    let data;
+    try { data = await response.json(); } catch { throw new Error(`${providerName} returned an unreadable response (${response.status}).`); }
+    if (!response.ok) throw new Error(data?.error?.message || data?.message || `${providerName} request failed (${response.status})`);
+    const raw = data?.choices?.[0]?.message?.content;
+    const answer = Array.isArray(raw) ? raw.map(part => typeof part === "string" ? part : (part?.text || "")).join("") : raw;
+    if (typeof answer !== "string" || !answer.trim()) throw new Error(`${providerName} returned an empty response. Check its model ID and API limits.`);
     return answer.trim();
   }
 
-  async function requestOpenAI(chatMessages) {
-    const response = await fetchWithTimeout(OPENAI_ENDPOINT, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${openAIKey.trim()}`
-      },
-      body: JSON.stringify({
-        model: openAIModel.trim() || DEFAULT_OPENAI_MODEL,
-        messages: [
-          { role: "system", content: systemPrompt.trim() || DEFAULT_SYSTEM },
-          ...chatMessages.map(({ role, content }) => ({ role, content }))
-        ],
-        temperature: 0.7
-      })
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data?.error?.message || `OpenAI request failed (${response.status})`);
-    const answer = data?.choices?.[0]?.message?.content;
-    if (typeof answer !== "string" || !answer.trim()) throw new Error("OpenAI returned an empty or unexpected response.");
-    return answer.trim();
-  }
-
-  async function requestGemini(chatMessages) {
+  async function requestGemini(chatMessages, timeoutMs = 12000) {
     const modelName = (geminiModel.trim() || DEFAULT_GEMINI_MODEL).replace(/^models\//, "");
     const response = await fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`, {
       method: "POST",
@@ -334,39 +334,36 @@ export default function App() {
         "x-goog-api-key": geminiKey.trim()
       },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt.trim() || DEFAULT_SYSTEM }] },
+        systemInstruction: { parts: [{ text: getApiSystemPrompt(systemPrompt) }] },
         contents: chatMessages.map(({ role, content }) => ({
           role: role === "assistant" ? "model" : "user",
           parts: [{ text: content }]
         })),
         generationConfig: { temperature: 0.7, maxOutputTokens: 2048 }
       })
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      const message = data?.error?.message || `Gemini request failed (${response.status})`;
-      throw new Error(message);
-    }
+    }, timeoutMs);
+    let data;
+    try { data = await response.json(); } catch { throw new Error(`Gemini returned an unreadable response (${response.status}).`); }
+    if (!response.ok) throw new Error(data?.error?.message || `Gemini request failed (${response.status})`);
     const answer = data?.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("").trim();
-    if (!answer) throw new Error("Gemini returned an empty response. Check the model name and API key.");
+    if (!answer) throw new Error(data?.promptFeedback?.blockReason ? `Gemini blocked this prompt (${data.promptFeedback.blockReason}).` : "Gemini returned an empty response. Check the model name and API key.");
     return answer;
   }
 
-  async function requestOnlineProvider(which, chatMessages) {
-    if (which === "openai") return requestOpenAI(chatMessages);
-    if (which === "gemini") return requestGemini(chatMessages);
-    if (which === "groq") return requestCompatibleAPI(GROQ_ENDPOINT, groqKey, groqModel.trim() || DEFAULT_GROQ_MODEL, chatMessages, "Groq");
-    if (which === "openrouter") return requestCompatibleAPI(OPENROUTER_ENDPOINT, openRouterKey, openRouterModel.trim() || DEFAULT_OPENROUTER_MODEL, chatMessages, "OpenRouter");
-    throw new Error("No online AI provider is configured.");
+  async function requestOnlineProvider(which, chatMessages, timeoutMs = 12000) {
+    if (which === "gemini") return requestGemini(chatMessages, timeoutMs);
+    if (which === "groq") return requestCompatibleAPI(GROQ_ENDPOINT, groqKey, groqModel.trim() || DEFAULT_GROQ_MODEL, chatMessages, "Groq", timeoutMs);
+    if (which === "openrouter") return requestCompatibleAPI(OPENROUTER_ENDPOINT, openRouterKey, openRouterModel.trim() || DEFAULT_OPENROUTER_MODEL, chatMessages, "OpenRouter", timeoutMs);
+    throw new Error("Unknown online AI provider.");
   }
 
-  function firstConfiguredOnlineProvider() {
-    // Prefer Groq for a quick first response, then try the other configured services.
-    if (groqKey.trim()) return "groq";
-    if (geminiKey.trim()) return "gemini";
-    if (openRouterKey.trim()) return "openrouter";
-    if (openAIKey.trim()) return "openai";
-    return null;
+  function configuredOnlineProviders() {
+    // Prefer the two providers already confirmed working, then use OpenRouter as backup.
+    return [
+      ...(geminiKey.trim() ? ["gemini"] : []),
+      ...(groqKey.trim() ? ["groq"] : []),
+      ...(openRouterKey.trim() ? ["openrouter"] : [])
+    ];
   }
 
   async function runOffline(recentMessages) {
@@ -414,10 +411,6 @@ export default function App() {
       Alert.alert("Offline AI isn't ready", "Download the AI model in Settings first. The first download needs Wi-Fi; after that, chats work offline.");
       return;
     }
-    if (provider === "openai" && !openAIKey.trim()) {
-      Alert.alert("ChatGPT API key needed", "Add your OpenAI API key in Settings, or switch to Auto or Offline AI.");
-      return;
-    }
     const requiredKeys = {
       gemini: [geminiKey, "Gemini"], groq: [groqKey, "Groq"], openrouter: [openRouterKey, "OpenRouter"]
     };
@@ -438,19 +431,28 @@ export default function App() {
         routeLabel = "OFFLINE";
       } else if (provider === "auto") {
         // Do not trust the OS reachability flag as a gate: it can be stale or report false even when API requests work. Try the configured online provider and fall back only if the request fails.
-        const onlineProvider = firstConfiguredOnlineProvider();
-        if (onlineProvider) {
+        const onlineProviders = configuredOnlineProviders();
+        const providerErrors = [];
+        let onlineSuccess = false;
+        for (const candidate of onlineProviders) {
           try {
-            answer = await requestOnlineProvider(onlineProvider, recentMessages);
-            routeLabel = `ONLINE · ${onlineProvider.toUpperCase()}`;
+            // Keep Auto responsive: each provider gets its own bounded attempt.
+            setActiveRoute(`TRYING ${candidate.toUpperCase()}`);
+            answer = await requestOnlineProvider(candidate, recentMessages, 9000);
+            routeLabel = `ONLINE · ${candidate.toUpperCase()}`;
+            onlineSuccess = true;
+            break;
           } catch (onlineError) {
-            if (!sharedContext) throw new Error(`Online AI failed (${onlineError.message}) and no offline model is installed.`);
-            answer = await runOffline(recentMessages);
-            routeLabel = "OFFLINE · ONLINE CONNECTION FAILED";
+            providerErrors.push(`${candidate}: ${onlineError.message}`);
           }
-        } else {
+        }
+        if (!onlineSuccess) {
+          if (!sharedContext) {
+            const details = providerErrors.length ? providerErrors.join(" | ") : "No online API keys are saved.";
+            throw new Error(`No online provider replied and the offline model is not installed. ${details}`);
+          }
           answer = await runOffline(recentMessages);
-          routeLabel = networkConnected ? "OFFLINE · NO ONLINE API KEY" : "OFFLINE · NO INTERNET";
+          routeLabel = onlineProviders.length ? "OFFLINE · ALL ONLINE PROVIDERS FAILED" : "OFFLINE · NO ONLINE API KEY";
         }
       } else {
         answer = await requestOnlineProvider(provider, recentMessages);
@@ -499,7 +501,7 @@ export default function App() {
           <ScrollView contentContainerStyle={styles.welcome}>
             <View style={styles.bigLogo}><Text style={styles.bigLogoText}>C</Text></View>
             <Text style={styles.welcomeTitle}>Your AI. On your iPhone.</Text>
-            <Text style={styles.welcomeCopy}>CART3R AI runs its language model directly on this device. No API keys, subscriptions or internet connection once the model is downloaded.</Text>
+            <Text style={styles.welcomeCopy}>Choose an online provider for cloud AI, or download the local Qwen model to chat without an internet connection.</Text>
             <View style={styles.statusCard}>
               <Text style={styles.statusTitle}>{modelReady ? "●  OFFLINE AI READY" : "○  MODEL NOT INSTALLED"}</Text>
               <Text style={styles.statusCopy}>{modelStatus}</Text>
@@ -546,20 +548,13 @@ export default function App() {
             <View style={styles.providerRow}>
               <TouchableOpacity style={[styles.providerButton, provider === "auto" && styles.providerSelected]} onPress={() => setProvider("auto")}><Text style={[styles.providerText, provider === "auto" && styles.providerTextSelected]}>Auto</Text></TouchableOpacity>
               <TouchableOpacity style={[styles.providerButton, provider === "offline" && styles.providerSelected]} onPress={() => setProvider("offline")}><Text style={[styles.providerText, provider === "offline" && styles.providerTextSelected]}>Offline</Text></TouchableOpacity>
-              <TouchableOpacity style={[styles.providerButton, provider === "openai" && styles.providerSelected]} onPress={() => setProvider("openai")}><Text style={[styles.providerText, provider === "openai" && styles.providerTextSelected]}>ChatGPT</Text></TouchableOpacity>
               <TouchableOpacity style={[styles.providerButton, provider === "gemini" && styles.providerSelected]} onPress={() => setProvider("gemini")}><Text style={[styles.providerText, provider === "gemini" && styles.providerTextSelected]}>Gemini</Text></TouchableOpacity>
             </View>
             <View style={styles.providerRow}>
               <TouchableOpacity style={[styles.providerButton, provider === "groq" && styles.providerSelected]} onPress={() => setProvider("groq")}><Text style={[styles.providerText, provider === "groq" && styles.providerTextSelected]}>Groq</Text></TouchableOpacity>
               <TouchableOpacity style={[styles.providerButton, provider === "openrouter" && styles.providerSelected]} onPress={() => setProvider("openrouter")}><Text style={[styles.providerText, provider === "openrouter" && styles.providerTextSelected]}>OpenRouter</Text></TouchableOpacity>
             </View>
-            {provider === "auto" && <Text style={styles.helperText}>Auto picks the first configured provider (Gemini, Groq, OpenRouter, then ChatGPT). If it cannot connect, CART3R uses the downloaded offline model.</Text>}
-            {provider === "openai" && <View style={styles.providerPanel}>
-              <Text style={styles.sectionLabel}>CHATGPT / OPENAI</Text>
-              <Field label="OpenAI API key" value={openAIKey} onChangeText={setOpenAIKey} secure />
-              <Field label="OpenAI model ID" value={openAIModel} onChangeText={setOpenAIModel} singleLine />
-              <Text style={styles.helperText}>Default: {DEFAULT_OPENAI_MODEL}. You can change this if your account uses a different model.</Text>
-            </View>}
+            {provider === "auto" && <Text style={styles.helperText}>Auto tries Gemini, Groq and OpenRouter in order. It moves to the next provider if one fails, then uses your downloaded offline model if all online attempts fail.</Text>}
             {provider === "gemini" && <View style={styles.providerPanel}>
               <Text style={styles.sectionLabel}>GOOGLE GEMINI</Text>
               <Field label="Gemini API key" value={geminiKey} onChangeText={setGeminiKey} secure />
@@ -589,13 +584,13 @@ export default function App() {
             </TouchableOpacity>}
             {downloading && <TouchableOpacity style={styles.secondaryButton} onPress={cancelDownload}><Text style={styles.secondaryText}>Cancel download</Text></TouchableOpacity>}
             {modelReady && <TouchableOpacity style={styles.secondaryButton} onPress={deleteModel}><Text style={styles.dangerText}>Delete downloaded model files</Text></TouchableOpacity>}
-            <Field label="CART3R AI personality / instructions" value={systemPrompt} onChangeText={setSystemPrompt} />
+            <Field label="Offline AI personality / instructions" value={systemPrompt} onChangeText={setSystemPrompt} />
             <TouchableOpacity style={styles.primaryButton} onPress={saveSettings}><Text style={styles.primaryText}>Save instructions</Text></TouchableOpacity>
             <TouchableOpacity style={styles.closeButton} onPress={() => setSettingsOpen(false)}><Text style={styles.secondaryText}>Close</Text></TouchableOpacity>
           </ScrollView>
         </View>
       </Modal>
-      <Text style={styles.footer}>CART3R AI · AUTO {networkConnected ? "ONLINE" : "OFFLINE"} · 4 online providers</Text>
+      <Text style={styles.footer}>CART3R AI · AUTO {networkConnected ? "ONLINE" : "OFFLINE"} · 3 online providers</Text>
     </SafeAreaView>
   );
 }

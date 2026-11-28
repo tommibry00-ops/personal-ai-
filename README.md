@@ -1,59 +1,42 @@
-# CART3R AI — Offline + ChatGPT + Gemini + Groq + OpenRouter iPhone build
+# CART3R AI — Online providers + local Qwen
 
-This version keeps the existing on-device Qwen3 models and adds optional ChatGPT/OpenAI, Google Gemini, Groq and OpenRouter API connections.
+## Providers
 
-## Included
+- **Auto:** tries every configured online provider in order (Gemini, Groq, OpenRouter). If one fails, it tries the next. If all fail, it uses the downloaded local Qwen model.
+- **Gemini:** Google Gemini `generateContent` API. Default model: `gemini-3.8-flash`. Existing saved `gemini-2.5-flash` settings are migrated because Google announced the 2.5 API shutdown for 1 December 2026.
+- **Groq:** OpenAI-compatible chat completions API. Default model: `openai/gpt-oss-120b`. The previous default, `llama-3.3-70b-versatile`, was retired by Groq in August 2026; existing saved settings are migrated automatically.
+- **OpenRouter:** OpenAI-compatible chat completions API. Default model: `openrouter/free`, OpenRouter's free-model router.
+- **Offline:** Qwen3 0.6B Q4_K_M runs locally after its one-time download. No API key or internet is needed for local inference.
 
-- Black/crimson CART3R AI interface
-- **Offline mode:** uses `llama.rn` with a compact Qwen3 0.6B Q4_K_M model (about 484 MB)
-- **ChatGPT mode:** calls the OpenAI Chat Completions API using a model ID and API key you provide
-- **Gemini mode:** calls Google's Gemini `generateContent` API using a model ID and API key you provide
-- **Groq mode:** calls Groq's OpenAI-compatible chat completions API
-- **OpenRouter mode:** calls OpenRouter's OpenAI-compatible chat completions API, including free models when available
-- Provider selection in Settings; the selected provider is saved on the device
-- API keys stored using `expo-secure-store` (iOS Keychain), not in source files or AsyncStorage
-- Existing local chat history and assistant instructions retained
-- Existing 4B and 1.7B model files are detected as fallbacks; after the compact model loads successfully, older larger model files are removed to save storage
-- No API keys are bundled in the project
+The ChatGPT/OpenAI provider has been removed. Its previously saved API key and model preference are cleared on first launch of this version. Gemini, Groq and OpenRouter keys remain stored in iOS Keychain using `expo-secure-store`. No API keys are included in the source project.
 
-## Important about online API modes
+## Reliability changes
 
-ChatGPT, Gemini, Groq and OpenRouter API calls require an internet connection and a separate API key from the relevant provider. API use may incur charges and is separate from a ChatGPT/Gemini consumer subscription. Check current provider pricing and model availability before using a key. Only use an API key with the account holder's permission. Never share your key or commit it to GitHub.
+- Auto no longer relies on the operating system's network-reachability flag as a gate. It tests real API requests instead.
+- Auto attempts each configured provider with a 9-second per-provider timeout, then falls back to Qwen if available.
+- API providers use a dedicated online system prompt; the offline-only prompt is only sent to local Qwen.
+- OpenRouter includes its optional app-identification headers and uses the official `openrouter/free` model route by default.
+- API responses and error bodies are checked before displaying a result.
+- The Groq default model is migrated away from its retired model ID.
 
-Default model IDs are editable in the app settings:
-- OpenAI: `gpt-4o-mini`
-- Gemini: `gemini-2.5-flash`
-- Groq: `llama-3.3-70b-versatile`
-- OpenRouter: `meta-llama/llama-3.3-70b-instruct:free`
+## Notes about internet access and cost
 
-If a provider retires or changes a model ID, enter a currently supported model ID in Settings. The app uses the official OpenAI Chat Completions endpoint, Google's Gemini `generateContent` endpoint, and the OpenAI-compatible endpoints published by Groq and OpenRouter.
+Online API providers need internet access and their own API keys. An API connection does not automatically provide live web browsing; CART3R does not currently include a web-search tool. OpenRouter's `openrouter/free` route is listed as free by OpenRouter, but provider limits and availability can change. Other providers may have usage limits or charges, so check the account's provider dashboard. Never put API keys in GitHub or share them in chat.
 
-## Offline mode and existing data
+## Existing data and offline model
 
-Offline mode uses `llama.rn` and a Qwen3 0.6B Q4_K_M GGUF model (about 484 MB) stored in the app's private documents folder. The model is downloaded separately from the IPA, so the IPA itself stays small. The first model download should be done over Wi-Fi; local inference works without internet after download. Existing Qwen3 4B or 1.7B model files are recognised during the update and are only removed after the smaller model has downloaded and loaded successfully. The compact model uses less storage and memory, but is less capable than larger models.
+The iOS bundle identifier remains `com.cart3r.ai`, and the app keeps the same AsyncStorage history keys and SecureStore keys for Gemini, Groq and OpenRouter. Install the new IPA over the existing app; do not delete the old app first. This is intended to preserve chat history, API keys and downloaded model files.
 
-The app keeps the same iOS bundle identifier (`com.cart3r.ai`) so install the new IPA **over the existing app** rather than deleting the old app first. This is intended to preserve the app's local model files and chat history. SecureStore uses the iOS Keychain for API keys.
+The compact Qwen3 0.6B model is downloaded separately (about 484 MB). Existing 4B and 1.7B models remain recognised as fallbacks. The larger old model files are removed only after the compact model has successfully loaded.
 
-## Build from Windows with GitHub Actions
+## Build from Windows using GitHub Actions
 
 1. Extract this ZIP on Windows.
-2. Open your existing private GitHub repository.
-3. Upload the **contents** of the `CART3R_AI_Native` folder to the repository root, replacing the previous project files. Keep the `.github` folder.
-4. Commit the changes to the same branch used by your existing workflow.
+2. Open the existing GitHub repository.
+3. Upload the **contents** of `CART3R_AI_Native` to the repository root, replacing the old files. Keep the `.github` folder.
+4. Commit the changes.
 5. Open **Actions** → **Build unsigned iOS IPA** → **Run workflow**.
-6. Download the `CART3R-AI-unsigned-ipa` artifact from the completed run and extract it.
-7. Use Sideloadly to install `CART3R_AI.ipa` over the existing app.
-8. Open CART3R AI → Settings → choose Offline, ChatGPT, Gemini, Groq or OpenRouter → enter the relevant key/model → Save settings.
+6. Download the `CART3R-AI-unsigned-ipa` artifact.
+7. Install `CART3R_AI.ipa` over the existing app using Sideloadly.
 
-You do not need to run `npm build` locally. GitHub Actions installs dependencies and compiles the iOS app on its hosted macOS runner.
-
-## Notes
-
-- All four API modes are online services; offline mode remains local.
-- Chat history is shared between provider modes in this version. Switching providers does not clear it.
-- The API key fields are stored in iOS Keychain via `expo-secure-store`. This is safer than storing keys in plain AsyncStorage, but it does not make an app-distributed personal API key suitable for public release. For a public app, use a private backend.
-- The app is for personal use. Verify important AI responses independently.
-
-
-## Hybrid Auto mode (v1.3.0)
-Choose **Auto** in Settings. CART3R checks network connectivity, uses the first configured online provider (Gemini, Groq, OpenRouter, then OpenAI), and falls back to the downloaded local Qwen model if the network is unavailable or the online request fails. The offline model must be downloaded before it can act as the fallback.
+No local `npm build` is required. GitHub Actions performs the iOS build on its hosted macOS runner.

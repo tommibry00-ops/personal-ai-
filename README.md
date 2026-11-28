@@ -53,3 +53,7 @@ You do not need to run `npm build` locally. GitHub Actions installs dependencies
 - Chat history is shared between provider modes in this version. Switching providers does not clear it.
 - The API key fields are stored in iOS Keychain via `expo-secure-store`. This is safer than storing keys in plain AsyncStorage, but it does not make an app-distributed personal API key suitable for public release. For a public app, use a private backend.
 - The app is for personal use. Verify important AI responses independently.
+
+
+## Hybrid Auto mode (v1.3.0)
+Choose **Auto** in Settings. CART3R checks network connectivity, uses the first configured online provider (Gemini, Groq, OpenRouter, then OpenAI), and falls back to the downloaded local Qwen model if the network is unavailable or the online request fails. The offline model must be downloaded before it can act as the fallback.

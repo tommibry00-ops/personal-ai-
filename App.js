@@ -6,6 +6,7 @@ import {
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
+import * as Network from "expo-network";
 import * as FileSystem from "expo-file-system/legacy";
 import { StatusBar } from "expo-status-bar";
 import { initLlama } from "llama.rn";
@@ -51,7 +52,9 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState(DEFAULT_SYSTEM);
-  const [provider, setProvider] = useState("offline");
+  const [provider, setProvider] = useState("auto");
+  const [networkConnected, setNetworkConnected] = useState(false);
+  const [activeRoute, setActiveRoute] = useState("AUTO");
   const [openAIKey, setOpenAIKey] = useState("");
   const [geminiKey, setGeminiKey] = useState("");
   const [groqKey, setGroqKey] = useState("");
@@ -74,6 +77,12 @@ export default function App() {
 
   useEffect(() => {
     let alive = true;
+    Network.getNetworkStateAsync().then(state => {
+      if (alive) setNetworkConnected(Boolean(state.isConnected && state.isInternetReachable !== false));
+    }).catch(() => {});
+    const networkSubscription = Network.addNetworkStateListener(state => {
+      setNetworkConnected(Boolean(state.isConnected && state.isInternetReachable !== false));
+    });
     (async () => {
       try {
         const [history, savedSystem, savedProvider, savedOpenAIModel, savedGeminiModel, savedGroqModel, savedOpenRouterModel, savedOpenAIKey, savedGeminiKey, savedGroqKey, savedOpenRouterKey, info, legacyInfo] = await Promise.all([
@@ -94,7 +103,7 @@ export default function App() {
         if (!alive) return;
         if (history) setMessages(JSON.parse(history));
         if (savedSystem) setSystemPrompt(savedSystem);
-        if (["offline", "openai", "gemini", "groq", "openrouter"].includes(savedProvider)) setProvider(savedProvider);
+        if (["auto", "offline", "openai", "gemini", "groq", "openrouter"].includes(savedProvider)) setProvider(savedProvider);
         if (savedOpenAIModel) setOpenAIModel(savedOpenAIModel);
         if (savedGeminiModel) setGeminiModel(savedGeminiModel);
         if (savedGroqModel) setGroqModel(savedGroqModel);
@@ -124,7 +133,7 @@ export default function App() {
         if (alive) setModelStatus(`Couldn't check model: ${error.message}`);
       }
     })();
-    return () => { alive = false; };
+    return () => { alive = false; networkSubscription.remove(); };
   }, []);
 
   async function persist(next) {
@@ -329,6 +338,40 @@ export default function App() {
     return answer;
   }
 
+  async function requestOnlineProvider(which, chatMessages) {
+    if (which === "openai") return requestOpenAI(chatMessages);
+    if (which === "gemini") return requestGemini(chatMessages);
+    if (which === "groq") return requestCompatibleAPI(GROQ_ENDPOINT, groqKey, groqModel.trim() || DEFAULT_GROQ_MODEL, chatMessages, "Groq");
+    if (which === "openrouter") return requestCompatibleAPI(OPENROUTER_ENDPOINT, openRouterKey, openRouterModel.trim() || DEFAULT_OPENROUTER_MODEL, chatMessages, "OpenRouter");
+    throw new Error("No online AI provider is configured.");
+  }
+
+  function firstConfiguredOnlineProvider() {
+    if (geminiKey.trim()) return "gemini";
+    if (groqKey.trim()) return "groq";
+    if (openRouterKey.trim()) return "openrouter";
+    if (openAIKey.trim()) return "openai";
+    return null;
+  }
+
+  async function runOffline(recentMessages) {
+    if (!sharedContext) throw new Error("The offline model is not downloaded yet. Connect to Wi-Fi and download it in Settings.");
+    const result = await sharedContext.completion({
+      messages: [
+        { role: "system", content: systemPrompt.trim() || DEFAULT_SYSTEM },
+        ...recentMessages
+      ],
+      n_predict: 384,
+      temperature: 0.7,
+      top_p: 0.95,
+      top_k: 20,
+      repeat_penalty: 1.1
+    });
+    const answer = (result?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    if (!answer) throw new Error("The local model returned an empty answer. Try asking again.");
+    return answer;
+  }
+
   async function deleteModel() {
     Alert.alert("Delete offline models?", "This removes all downloaded offline AI model files from this phone. You can download the compact model again later.", [
       { text: "Cancel", style: "cancel" },
@@ -357,7 +400,7 @@ export default function App() {
       return;
     }
     if (provider === "openai" && !openAIKey.trim()) {
-      Alert.alert("ChatGPT API key needed", "Add your OpenAI API key in Settings, or switch to Offline AI.");
+      Alert.alert("ChatGPT API key needed", "Add your OpenAI API key in Settings, or switch to Auto or Offline AI.");
       return;
     }
     const requiredKeys = {
@@ -374,29 +417,30 @@ export default function App() {
     try {
       const recentMessages = next.slice(-20).map(({ role, content: text }) => ({ role, content: text }));
       let answer = "";
+      let routeLabel = "";
       if (provider === "offline") {
-        const result = await sharedContext.completion({
-          messages: [
-            { role: "system", content: systemPrompt.trim() || DEFAULT_SYSTEM },
-            ...recentMessages
-          ],
-          n_predict: 384,
-          temperature: 0.7,
-          top_p: 0.95,
-          top_k: 20,
-          repeat_penalty: 1.1
-        });
-        answer = (result?.text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-        if (!answer) throw new Error("The local model returned an empty answer. Try asking again.");
-      } else if (provider === "openai") {
-        answer = await requestOpenAI(recentMessages);
-      } else if (provider === "gemini") {
-        answer = await requestGemini(recentMessages);
-      } else if (provider === "groq") {
-        answer = await requestCompatibleAPI(GROQ_ENDPOINT, groqKey, groqModel.trim() || DEFAULT_GROQ_MODEL, recentMessages, "Groq");
-      } else if (provider === "openrouter") {
-        answer = await requestCompatibleAPI(OPENROUTER_ENDPOINT, openRouterKey, openRouterModel.trim() || DEFAULT_OPENROUTER_MODEL, recentMessages, "OpenRouter");
+        answer = await runOffline(recentMessages);
+        routeLabel = "OFFLINE";
+      } else if (provider === "auto") {
+        const onlineProvider = networkConnected ? firstConfiguredOnlineProvider() : null;
+        if (onlineProvider) {
+          try {
+            answer = await requestOnlineProvider(onlineProvider, recentMessages);
+            routeLabel = `ONLINE · ${onlineProvider.toUpperCase()}`;
+          } catch (onlineError) {
+            if (!sharedContext) throw new Error(`Online AI failed (${onlineError.message}) and no offline model is installed.`);
+            answer = await runOffline(recentMessages);
+            routeLabel = "OFFLINE · ONLINE CONNECTION FAILED";
+          }
+        } else {
+          answer = await runOffline(recentMessages);
+          routeLabel = networkConnected ? "OFFLINE · NO ONLINE API KEY" : "OFFLINE · NO INTERNET";
+        }
+      } else {
+        answer = await requestOnlineProvider(provider, recentMessages);
+        routeLabel = `ONLINE · ${provider.toUpperCase()}`;
       }
+      setActiveRoute(routeLabel);
       await persist([...next, { role: "assistant", content: answer }]);
     } catch (error) {
       await persist([...next, { role: "assistant", content: `CART3R AI couldn't get a reply: ${error.message}` }]);
@@ -425,7 +469,7 @@ export default function App() {
           <View style={styles.logo}><Text style={styles.logoText}>C</Text></View>
           <View>
             <Text style={styles.brand}>CART3R AI</Text>
-            <Text style={styles.subtitle}>PRIVATE · ON-DEVICE AI</Text>
+            <Text style={styles.subtitle}>{provider === "auto" ? `AUTO · ${activeRoute === "AUTO" ? (networkConnected ? "READY ONLINE" : "OFFLINE MODE") : activeRoute}` : provider === "offline" ? "OFFLINE · ON-DEVICE AI" : `ONLINE · ${provider.toUpperCase()}`}</Text>
           </View>
         </View>
         <View style={styles.headerActions}>
@@ -481,9 +525,10 @@ export default function App() {
         <View style={styles.modalBackdrop}>
           <ScrollView style={styles.sheet} contentContainerStyle={styles.sheetContent} keyboardShouldPersistTaps="handled">
             <Text style={styles.sheetTitle}>CART3R AI settings</Text>
-            <Text style={styles.sheetCopy}>Choose which AI powers your chats. Offline runs on your iPhone; online providers need internet and their own API keys. API usage may cost money, so check the provider's billing and only use a key with the account holder's permission.</Text>
+            <Text style={styles.sheetCopy}>Choose Auto to use an online AI when internet and a saved API key are available, then fall back to your downloaded offline model if the connection fails. Online providers need their own API keys. API usage may cost money, so check the provider's billing and only use a key with the account holder's permission.</Text>
             <Text style={styles.sectionLabel}>AI PROVIDER</Text>
             <View style={styles.providerRow}>
+              <TouchableOpacity style={[styles.providerButton, provider === "auto" && styles.providerSelected]} onPress={() => setProvider("auto")}><Text style={[styles.providerText, provider === "auto" && styles.providerTextSelected]}>Auto</Text></TouchableOpacity>
               <TouchableOpacity style={[styles.providerButton, provider === "offline" && styles.providerSelected]} onPress={() => setProvider("offline")}><Text style={[styles.providerText, provider === "offline" && styles.providerTextSelected]}>Offline</Text></TouchableOpacity>
               <TouchableOpacity style={[styles.providerButton, provider === "openai" && styles.providerSelected]} onPress={() => setProvider("openai")}><Text style={[styles.providerText, provider === "openai" && styles.providerTextSelected]}>ChatGPT</Text></TouchableOpacity>
               <TouchableOpacity style={[styles.providerButton, provider === "gemini" && styles.providerSelected]} onPress={() => setProvider("gemini")}><Text style={[styles.providerText, provider === "gemini" && styles.providerTextSelected]}>Gemini</Text></TouchableOpacity>
@@ -492,6 +537,7 @@ export default function App() {
               <TouchableOpacity style={[styles.providerButton, provider === "groq" && styles.providerSelected]} onPress={() => setProvider("groq")}><Text style={[styles.providerText, provider === "groq" && styles.providerTextSelected]}>Groq</Text></TouchableOpacity>
               <TouchableOpacity style={[styles.providerButton, provider === "openrouter" && styles.providerSelected]} onPress={() => setProvider("openrouter")}><Text style={[styles.providerText, provider === "openrouter" && styles.providerTextSelected]}>OpenRouter</Text></TouchableOpacity>
             </View>
+            {provider === "auto" && <Text style={styles.helperText}>Auto picks the first configured provider (Gemini, Groq, OpenRouter, then ChatGPT). If it cannot connect, CART3R uses the downloaded offline model.</Text>}
             {provider === "openai" && <View style={styles.providerPanel}>
               <Text style={styles.sectionLabel}>CHATGPT / OPENAI</Text>
               <Field label="OpenAI API key" value={openAIKey} onChangeText={setOpenAIKey} secure />
@@ -533,7 +579,7 @@ export default function App() {
           </ScrollView>
         </View>
       </Modal>
-      <Text style={styles.footer}>CART3R AI · Offline + 4 online providers</Text>
+      <Text style={styles.footer}>CART3R AI · AUTO {networkConnected ? "ONLINE" : "OFFLINE"} · 4 online providers</Text>
     </SafeAreaView>
   );
 }

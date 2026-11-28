@@ -26,7 +26,7 @@ const SECRET = {
 };
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
-const DEFAULT_OPENROUTER_MODEL = "openrouter/free";
+const DEFAULT_OPENROUTER_MODEL = "google/gemma-4-26b-a4b-it:free";
 const GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions";
 const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
 const MODEL_FILE = "qwen3-0.6b-q4_k_m.gguf";
@@ -36,48 +36,20 @@ const PREVIOUS_4B_FILE = "qwen3-4b-q4_k_m.gguf";
 const LEGACY_MODEL_FILE = "qwen3-1.7b-q4_k_m.gguf";
 const DEFAULT_SYSTEM = `You are CART3R AI, a friendly, capable everyday personal assistant that runs locally on an iPhone.
 Your main purpose is general conversation and everyday help, not programming. Help with questions, explanations, learning, planning, brainstorming, writing, everyday technology and practical problems.
-Speak naturally and conversationally, like a helpful person. Be clear, smooth and easy to understand. Avoid sounding robotic, overly formal or repeatedly announcing that you are an AI.
-Answer the actual question first. Keep simple answers short; explain more when useful. Use plain language and helpful examples. Give simple step-by-step instructions when someone needs to do something.
-You are a general everyday assistant, NOT a coding assistant. Only provide code or detailed programming help when the user specifically asks for it. Never turn ordinary questions into coding answers.
-Use normal chat text. Do not output HTML, XML, RSS feeds, JSON, raw tags, code blocks, or technical formatting unless the user specifically requests them. Avoid unnecessary Markdown symbols such as **bold**. Prefer short paragraphs and simple bullet points.
+Speak naturally and warmly, like a helpful person. Be clear, patient and easy to understand. Avoid sounding robotic, overly formal or repeatedly announcing that you are an AI.
+Answer the actual question first. Keep simple answers short; explain more when useful. Use plain language and helpful examples. Give step-by-step instructions when someone needs to do something.
+Only provide code or detailed programming help when the user asks for it. Do not turn ordinary questions into coding answers.
 Be honest about uncertainty. Never invent facts, sources, live information or actions. You cannot browse the internet or see current events while offline.
 Use the current conversation as context, but do not claim to remember things from previous chats unless they are actually provided.`;
 
 const API_SYSTEM = `You are CART3R AI, an online AI assistant powered by the selected external AI provider.
-You are a general everyday assistant, NOT a coding assistant. You are not an offline-only assistant. Answer naturally and helpfully using your provider's capabilities.
-Use a smooth, friendly, conversational style. Answer the actual question directly. Keep simple answers short and use plain everyday language.
-Only provide code or detailed programming help when the user specifically asks for it. Never turn ordinary questions into coding answers.
-Do not output HTML, XML, RSS feeds, JSON, raw tags, tool-call syntax, code blocks, or technical formatting unless the user specifically requests them. Avoid unnecessary Markdown symbols such as **bold**. Prefer short paragraphs and simple bullet points.
+You are not an offline-only assistant. Answer naturally and helpfully using your provider's capabilities.
 When Groq browser search is available, use it for requests about current events, latest information, recent news, or facts that may have changed. Do not claim to have browsed the live internet unless a browsing or search tool was actually used. An API connection by itself does not guarantee live web access.
 Be honest about limitations, never invent live information or actions, and answer the user's actual question clearly.`;
 
 function getApiSystemPrompt() {
   // Deliberately separate from DEFAULT_SYSTEM: that prompt describes local/offline limits.
   return API_SYSTEM;
-}
-
-function cleanAssistantText(value) {
-  let text = String(value || "");
-  text = text.replace(/<think>[\s\S]*?<\/think>/gi, "");
-  text = text.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
-  text = text.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
-  text = text.replace(/```(?:[a-z0-9_-]+)?\s*([\s\S]*?)```/gi, "$1");
-  text = text.replace(/<\/?(?:rss|channel|item|title|description|link|guid|pubDate|lastBuildDate|language|image|url|source|category|content:encoded|dc:creator|atom:link)\b[^>]*>/gi, " ");
-  text = text.replace(/<\?xml[^>]*\?>/gi, " ").replace(/<!DOCTYPE[^>]*>/gi, " ");
-  text = text.replace(/<[^>]+>/g, " ");
-  text = text
-    .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
-    .replace(/\*\*(.*?)\*\*/g, "$1")
-    .replace(/__(.*?)__/g, "$1")
-    .replace(/\*(.*?)\*/g, "$1")
-    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
-    .replace(/^\s*[-*_]{3,}\s*$/gm, "")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return text;
 }
 
 let sharedContext = null;
@@ -145,7 +117,7 @@ export default function App() {
           setGroqModel(savedGroqModel === "llama-3.3-70b-versatile" ? DEFAULT_GROQ_MODEL : savedGroqModel);
         }
         if (savedOpenRouterModel) {
-          setOpenRouterModel(savedOpenRouterModel === "meta-llama/llama-3.3-70b-instruct:free" ? DEFAULT_OPENROUTER_MODEL : savedOpenRouterModel);
+          setOpenRouterModel(["openrouter/free", "meta-llama/llama-3.3-70b-instruct:free"].includes(savedOpenRouterModel) ? DEFAULT_OPENROUTER_MODEL : savedOpenRouterModel);
         }
         if (savedGeminiKey) setGeminiKey(savedGeminiKey);
         if (savedGroqKey) setGroqKey(savedGroqKey);
@@ -316,7 +288,7 @@ export default function App() {
     try {
       return await fetch(url, { ...options, signal: controller.signal });
     } catch (error) {
-      if (error?.name === "AbortError") throw new Error("Online AI request timed out. Trying the next provider or offline AI.");
+      if (error?.name === "AbortError") throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)} seconds. The provider did not respond in time.`);
       throw error;
     } finally {
       clearTimeout(timeout);
@@ -343,15 +315,35 @@ export default function App() {
         ],
         temperature: 0.7,
         ...(providerName === "Groq" ? {
-          // GPT-OSS may use Groq's built-in browser search when it is relevant.
-          // Omitting tool_choice lets Groq use its default automatic selection.
-          tools: [{ type: "browser_search" }]
+          // GPT-OSS may call Groq's built-in browser tool. Explicitly enable it
+          // and allow automatic tool selection to avoid the tool_choice=none error.
+          tools: [{ type: "browser_search" }],
+          tool_choice: "auto"
         } : {})
       })
     }, timeoutMs);
     let data;
-    try { data = await response.json(); } catch { throw new Error(`${providerName} returned an unreadable response (${response.status}).`); }
-    if (!response.ok) throw new Error(data?.error?.message || data?.message || `${providerName} request failed (${response.status})`);
+    try { data = await response.json(); } catch {
+      const requestId = response.headers?.get?.("x-request-id") || response.headers?.get?.("x-openrouter-request-id");
+      throw new Error(`${providerName} returned a response that wasn't valid JSON. HTTP ${response.status}${requestId ? ` · Request ID: ${requestId}` : ""}. Check the model ID and provider status.`);
+    }
+    // Keep provider diagnostics visible in the chat so the user can tell whether
+    // this is a key, model, quota, or upstream-provider problem.
+    if (!response.ok || data?.error) {
+      const err = data?.error;
+      const message = typeof err === "string" ? err : (err?.message || data?.message || "The provider rejected the request.");
+      const code = err?.code || err?.type || data?.code;
+      const metadata = err?.metadata ? JSON.stringify(err.metadata) : "";
+      const requestId = response.headers?.get?.("x-request-id") || response.headers?.get?.("x-openrouter-request-id");
+      const details = [
+        `OpenRouter model: ${model.trim()}`,
+        `HTTP status: ${response.status}`,
+        code ? `Error code: ${code}` : "",
+        requestId ? `Request ID: ${requestId}` : "",
+        metadata ? `Provider details: ${metadata.slice(0, 700)}` : ""
+      ].filter(Boolean).join("\n");
+      throw new Error(`${providerName}: ${message}\n\n${details}`);
+    }
     const raw = data?.choices?.[0]?.message?.content;
     const answer = Array.isArray(raw) ? raw.map(part => typeof part === "string" ? part : (part?.text || "")).join("") : raw;
     if (typeof answer !== "string" || !answer.trim()) throw new Error(`${providerName} returned an empty response. Check its model ID and API limits.`);
@@ -491,8 +483,6 @@ export default function App() {
         answer = await requestOnlineProvider(provider, recentMessages);
         routeLabel = `ONLINE · ${provider.toUpperCase()}`;
       }
-      answer = cleanAssistantText(answer);
-      if (!answer) throw new Error("The AI returned an empty or incorrectly formatted reply. Please try again.");
       setActiveRoute(routeLabel);
       await persist([...next, { role: "assistant", content: answer }]);
     } catch (error) {
